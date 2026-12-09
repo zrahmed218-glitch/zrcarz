@@ -382,6 +382,43 @@ mark{background:var(--hl);color:inherit;border-radius:3px;padding:0 1px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important}}
 @media (max-width:360px){.hero .big{font-size:48px}.hero .big.sm{font-size:39px}.hero .big.xs{font-size:31px}.tiles:not(.two) .tile .num{font-size:22px}.tiles:not(.two) .tile .num.sm{font-size:18px}.tiles:not(.two) .tile .num.xs{font-size:14px}.chip{padding:0 10px}}
 
+/* ---- v1.6 : agenda, caisse, 7 onglets ---- */
+.tabs .in{grid-template-columns:repeat(7,1fr)}
+.tab{font-size:11px;gap:2px}
+.rtime{flex:none;min-width:50px;font-size:17px;font-weight:700;color:var(--acct);font-variant-numeric:tabular-nums}
+.trow{display:flex;gap:10px;align-items:baseline;width:100%;border:0;background:none;padding:9px 0;color:var(--txt);font:inherit;text-align:left;border-top:1px solid var(--line)}
+.trow b{flex:none;color:var(--acct);min-width:46px}
+.trow span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ck{display:flex;align-items:center;gap:12px;margin-top:16px;font-size:15px;color:var(--txt)}
+.ck input{width:22px;height:22px;accent-color:var(--acc);flex:none}
+
+.rdone{flex:none;width:38px;height:38px;border-radius:12px;display:grid;place-items:center;border:1.5px solid var(--line2);color:transparent;margin-left:6px}
+.rdone.on{background:var(--acc);border-color:var(--acc);color:var(--on-acc)}
+.rdone:active{transform:scale(.94)}
+
+/* ---- v1.7 : détails des ventes ---- */
+.svh{text-align:center;padding:6px 4px 4px}
+.svh .lbl{font-size:14px;color:var(--mut)}
+.svb{font:700 40px/1.1 var(--f-disp);margin-top:4px;color:var(--txt);overflow-wrap:anywhere}
+.svp{display:inline-block;margin-top:8px;padding:6px 14px;border-radius:99px;font-weight:700;font-size:15px;background:var(--card2)}
+.svp.pos{color:var(--pos,#1f8a4c)}
+.svp.neg{color:var(--neg,#c0392b)}
+.svd{margin-top:8px;color:var(--mut);font-size:14px}
+.dl{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid var(--line)}
+.dl:last-child{border-bottom:0}
+.dlm{min-width:0}
+.dlm b{display:block;font-weight:600;color:var(--txt);overflow-wrap:anywhere}
+.dlm small{display:block;color:var(--mut);font-size:13px;margin-top:2px}
+.dlv{font-weight:700;white-space:nowrap;color:var(--txt)}
+.svn{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.bnb{width:100%;border:0;background:none;padding:0;text-align:left;color:inherit;cursor:pointer}
+
+/* ---- v1.7 : bénéfice flouté (comme une application bancaire) ---- */
+.pv{filter:blur(7px);transition:filter .2s;user-select:none;-webkit-user-select:none}
+.show-profit .pv{filter:none;user-select:auto;-webkit-user-select:auto}
+.pvbtn{border:0;background:none;color:var(--dim);padding:2px 6px;margin-left:4px;vertical-align:middle;display:inline-grid;place-items:center;border-radius:8px}
+.pvbtn:active{background:var(--card2)}
+
 </style>
 </head>
 <body>
@@ -405,7 +442,7 @@ mark{background:var(--hl);color:inherit;border-radius:3px;padding:0 1px}
 (function () {
 'use strict';
 /* ================= constantes ================= */
-var COLS = ['produits', 'services', 'ventes', 'achats'];
+var COLS = ['produits', 'services', 'ventes', 'achats', 'rdv', 'depenses', 'retraits', 'avances'];
 var UNITS = [
   { k: 'piece', one: 'pièce', many: 'pièces' },
   { k: 'rouleau', one: 'rouleau', many: 'rouleaux' },
@@ -601,6 +638,40 @@ function payees(D) {
   });
   return out;
 }
+/* argent pris par chaque personne (depuis le début) */
+function retraitsBy(D) {
+  var by = {}, out = [];
+  (D.retraits || []).forEach(function (r) {
+    var k = norm(r.who) || '_', o = by[k] || (by[k] = { who: '', n: 0, amt: 0 });
+    if (!o.who && r.who) o.who = String(r.who).trim();
+    o.n++; o.amt += num(r.amt);
+  });
+  Object.keys(by).forEach(function (k) { out.push({ who: by[k].who || 'Sans nom', n: by[k].n, amt: r2(by[k].amt) }); });
+  return out.sort(function (a, b) { return b.amt - a.amt || cmpTxt(a.who, b.who); });
+}
+/* charges du magasin : mémoire des libellés déjà utilisés */
+function depLabels(D) {
+  var seen = {}, out = [];
+  (D.depenses || []).slice().sort(cmpDesc).forEach(function (d) {
+    var lab = String(d.label || '').trim(), k = norm(lab);
+    if (!k || seen[k]) return; seen[k] = 1; out.push(lab);
+  });
+  return out;
+}
+/* avances clients : argent reçu avant la livraison. Ce n’est pas du bénéfice tant que la vente n’est pas faite. */
+function avancesOpen(D) {
+  var out = (D.avances || []).filter(function (a) { return !a.done; });
+  var tot = 0; out.forEach(function (a) { tot += num(a.amt); });
+  return { list: out.slice().sort(cmpDesc), total: r2(tot), n: out.length };
+}
+/* rendez-vous : à venir (du plus proche au plus loin), puis passés (du plus récent) */
+function rdvSort(a, b) { var x = (a.date || '') + ' ' + (a.time || ''), y = (b.date || '') + ' ' + (b.time || ''); return x < y ? -1 : x > y ? 1 : (a.ts || 0) - (b.ts || 0); }
+function rdvSplit(list, today) {
+  var up = [], past = [];
+  list.forEach(function (r) { if (!r.done && (r.date || '') >= today) up.push(r); else past.push(r); });
+  up.sort(rdvSort); past.sort(function (a, b) { return rdvSort(b, a); });
+  return { up: up, past: past };
+}
 function periodRange(period, now) {
   now = now || new Date();
   var t = isoDate(now);
@@ -614,7 +685,7 @@ function inRange(d, r) { return !r || ((d || '') >= r[0] && (d || '') <= r[1]); 
 function bilan(D, period, now) {
   now = now || new Date();
   var r = periodRange(period, now);
-  var t = { n: 0, total: 0, cost: 0, labour: 0, margin: 0, profit: 0, bought: 0, nb: 0 }, top = {}, paid = {}, sell = {};
+  var t = { n: 0, total: 0, cost: 0, labour: 0, margin: 0, profit: 0, bought: 0, nb: 0, dep: 0 }, top = {}, paid = {}, sell = {};
   (D.ventes || []).forEach(function (v) {
     if (!inRange(v.date, r)) return;
     var x = saleTotals(v);
@@ -624,7 +695,7 @@ function bilan(D, period, now) {
       if (!po.who && c.who) po.who = c.who;
       po.n++; po.amt += c.amt;
     });
-    var sk = norm(v.seller) || '_', so = sell[sk] || (sell[sk] = { who: String(v.seller || '').trim(), n: 0, total: 0, profit: 0 });
+    var sk = norm(v.seller) || '_', so = sell[sk] || (sell[sk] = { who: String(v.seller || '').trim(), n: 0, total: 0, profit: 0, dep: 0 });
     so.n++; so.total += x.total; so.profit += x.profit;
     (v.lines || []).forEach(function (l) {
       var key = (l.k || 'x') + ':' + (l.pid || l.sid || norm(l.label));
@@ -633,6 +704,13 @@ function bilan(D, period, now) {
     });
   });
   (D.achats || []).forEach(function (a) { if (inRange(a.date, r)) { t.bought += num(a.q) * num(a.price); t.nb++; } });
+  /* charges du magasin (électricité, loyer…) : elles diminuent le bénéfice, et celui de la personne qui les a payées */
+  (D.depenses || []).forEach(function (d) {
+    if (!inRange(d.date, r)) return;
+    var a = num(d.amt), dk = norm(d.who) || '_', dw = sell[dk] || (sell[dk] = { who: String(d.who || '').trim(), n: 0, total: 0, profit: 0, dep: 0 });
+    if (!dw.who && d.who) dw.who = String(d.who).trim();
+    t.dep += a; t.profit -= a; dw.profit -= a; dw.dep += a;
+  });
   Object.keys(t).forEach(function (k) { t[k] = r2(t[k]); });
   var topList = Object.keys(top).map(function (k) { var o = top[k]; o.rev = r2(o.rev); o.gain = r2(o.gain); o.q = r3(o.q); return o; })
     .sort(function (a, b) { return b.gain - a.gain; }).slice(0, 5);
@@ -646,10 +724,27 @@ function bilan(D, period, now) {
   days.forEach(function (o4) { o4.total = r2(o4.total); o4.profit = r2(o4.profit); });
   var paidList = Object.keys(paid).map(function (k) { var o = paid[k]; o.amt = r2(o.amt); return o; })
     .sort(function (a, b) { return b.amt - a.amt || cmpTxt(a.who, b.who); });
-  var sellList = Object.keys(sell).map(function (k) { var o = sell[k]; o.total = r2(o.total); o.profit = r2(o.profit); return o; })
+  var sellList = Object.keys(sell).map(function (k) { var o = sell[k]; o.total = r2(o.total); o.profit = r2(o.profit); o.dep = r2(o.dep); return o; })
     .sort(function (a, b) { return b.total - a.total || cmpTxt(a.who, b.who); });
   return { range: r, t: t, top: topList, days: days, paid: paidList, sellers: sellList };
 }
+/* rendez-vous → fichier agenda (.ics) : ouvert par le téléphone, avec rappel 30 min avant */
+function icsEsc(s) { return String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n'); }
+function icsText(r, now) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(r.date || ''); if (!m) return '';
+  var hm = /^(\d{2}):(\d{2})$/.exec(r.time || '') || ['', '09', '00'];
+  var st = new Date(+m[1], +m[2] - 1, +m[3], +hm[1], +hm[2]), en = new Date(st.getTime() + 60 * 60 * 1000);
+  function f(d) { return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + 'T' + pad(d.getHours()) + pad(d.getMinutes()) + '00'; }
+  var stamp = (now || new Date()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  var desc = [r.what, r.phone ? 'Tél. ' + r.phone : '', r.note].filter(Boolean).join(' · ');
+  var lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ZR Carz//FR', 'CALSCALE:GREGORIAN', 'BEGIN:VEVENT',
+    'UID:' + (r.id || newId()) + '@zrcarz', 'DTSTAMP:' + stamp, 'DTSTART:' + f(st), 'DTEND:' + f(en),
+    'SUMMARY:' + icsEsc('ZR Carz · ' + (r.client || 'Rendez-vous')), 'DESCRIPTION:' + icsEsc(desc),
+    'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT30M', 'DESCRIPTION:' + icsEsc('Rendez-vous dans 30 min : ' + (r.client || '')), 'END:VALARM',
+    'END:VEVENT', 'END:VCALENDAR'];
+  return lines.join('\r\n') + '\r\n';
+}
+
 /* ================= best seller du mois ================= */
 var RECAP_DAYS = 10;                                   // le bilan du mois écoulé s'affiche les 10 premiers jours du mois
 function monthKey(d) { var m = /^(\d{4})-(\d{2})/.exec(String(d || '')); return m ? m[1] + '-' + m[2] : ''; }
@@ -671,6 +766,7 @@ function salesMonths(D) {
 /* classement d'un mois : produits, services et ventes libres, par nombre de ventes (puis chiffre d'affaires) */
 function bestSellers(D, key, max) {
   var by = {}, n = 0, total = 0, profit = 0;
+  (D.depenses || []).forEach(function (d) { if (monthKey(d.date) === key) profit -= num(d.amt); });
   (D.ventes || []).forEach(function (v) {
     if (monthKey(v.date) !== key) return;
     var x = saleTotals(v), seen = {};
@@ -777,6 +873,11 @@ function csvBuys(D) {
   D.achats.slice().sort(cmpDesc).forEach(function (a) { rows.push([a.date || '', a.code || '', a.desc || '', num(a.q), num(a.price), r2(num(a.q) * num(a.price)), a.supplier || '', a.by || '']); });
   return toCSV(rows);
 }
+function csvDepenses(D) {
+  var rows = [['Date', 'Pour quoi', 'Montant', 'Payé par', 'Remarques']];
+  D.depenses.slice().sort(cmpDesc).forEach(function (d) { rows.push([d.date || '', d.label || '', num(d.amt), d.who || '', d.note || '']); });
+  return toCSV(rows);
+}
 function csvStock(D) {
   var ix = indexData(D);
   var rows = [['Code', 'Description', 'Unité', 'Stock', 'Prix d’achat', 'Prix de vente', 'Valeur du stock']];
@@ -787,7 +888,9 @@ function csvStock(D) {
   return toCSV(rows);
 }
 function makeBackup(D) {
-  return JSON.stringify({ app: 'zrcarz', v: 1, at: new Date().toISOString(), data: { produits: D.produits, services: D.services, ventes: D.ventes, achats: D.achats } });
+  var data = {};
+  COLS.forEach(function (c) { data[c] = D[c] || []; });
+  return JSON.stringify({ app: 'zrcarz', v: 2, at: new Date().toISOString(), data: data });
 }
 function readBackup(text) {
   var o = JSON.parse(text);
@@ -851,7 +954,7 @@ function makeLocalStore(LSX, hooks) {
 
 /* --- 2. Claude : version test dans un lien Claude (capacité db) --- */
 function makeClaudeStore(db, hooks) {
-  var names = { produits: 'z_produits', services: 'z_services', ventes: 'z_ventes', achats: 'z_achats' };
+  var names = { produits: 'z_produits', services: 'z_services', ventes: 'z_ventes', achats: 'z_achats', rdv: 'z_rdv', depenses: 'z_depenses', retraits: 'z_retraits', avances: 'z_avances' };
   var chain = {};
   function herr(e) { if (hooks && hooks.err) hooks.err(e); }
   function ser(key, fn) {
@@ -923,7 +1026,7 @@ function makeCloudStore(cfg, hooks, opt) {
 /* ================= interface ================= */
 var S = {
   tab: 'home', period: 'week', q: '', who: '', mode: '', cfg: null, st: null, unsubs: [],
-  data: { produits: [], services: [], ventes: [], achats: [] }, meta: {}, got: {},
+  data: { produits: [], services: [], ventes: [], achats: [], rdv: [], depenses: [], retraits: [], avances: [] }, meta: {}, got: {},
   ready: false, err: false, note: '', theme: 'light', bsM: ''
 };
 var viewEl, sheetsEl, toastEl, X = null, readyTimer = null, pendingRender = false, toastT = null, errT = 0;
@@ -969,7 +1072,10 @@ var IC = {
   star: '<path d="m12 3.6 2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 17l-5.2 2.7 1-5.9-4.3-4.1 5.9-.8z"/>',
   'chev-l': '<path d="m15 6-6 6 6 6"/>',
   'chev-r': '<path d="m9 6 6 6-6 6"/>',
-  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/>'
+  eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  agenda: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+  caisse: '<rect x="3" y="6.5" width="18" height="13" rx="2.5"/><path d="M3 10.5h18M16 15h2.5"/>'
 };
 function ico(n, s) {
   s = s || 22;
@@ -1084,8 +1190,8 @@ function syncState() {
   if (navigator.onLine === false) return ['off', 'Hors ligne'];
   return ['wait', 'Connexion…'];
 }
-var TABS = [['home', 'Accueil', 'home'], ['sales', 'Ventes', 'sales'], ['stock', 'Stock', 'stock'], ['buys', 'Achats', 'buys'], ['svc', 'Services', 'svc']];
-var FABL = { home: 'Vente', sales: 'Vente', stock: 'Produit', buys: 'Achat', svc: 'Service' };
+var TABS = [['home', 'Accueil', 'home'], ['sales', 'Ventes', 'sales'], ['stock', 'Stock', 'stock'], ['buys', 'Achats', 'buys'], ['svc', 'Services', 'svc'], ['agenda', 'Agenda', 'agenda'], ['caisse', 'Caisse', 'caisse']];
+var FABL = { home: 'Vente', sales: 'Vente', stock: 'Produit', buys: 'Achat', svc: 'Service', agenda: 'RDV', caisse: 'Charge' };
 function updateChrome() {
   var t = document.getElementById('tabs');
   if (t && !t.firstChild) {
@@ -1130,6 +1236,8 @@ function emptyBox(icon, title, text, btn, act) {
 function stepCard(n, t, s, act) {
   return '<button class="step-card" data-a="' + act + '"><span class="n">' + n + '</span><span class="tx"><b>' + esc(t) + '</b><small>' + esc(s) + '</small></span></button>';
 }
+function pv(h) { return '<span class="pv">' + h + '</span>'; }                  // bénéfice flouté : visible seulement après le bouton œil
+function pvBtn() { return '<button type="button" class="pvbtn" data-a="pv-toggle" aria-label="Afficher ou masquer le bénéfice">' + ico('eye', 17) + '</button>'; }
 function numSz(txt, a, b) { var L = String(txt).length; return L > b ? ' xs' : L > a ? ' sm' : ''; }
 function eqRow(label, extra, val) { return '<div class="r"><span>' + esc(label) + (extra ? ' ' + extra : '') + '</span><b>' + val + '</b></div>'; }
 function tile(label, n, wide) { var f = fmt(n); return '<div class="tile"><div class="lbl">' + esc(label) + '</div><div class="num' + (wide ? numSz(f, 7, 9) : numSz(f, 5, 7)) + '">' + f + '<small>DH</small></div></div>'; }
@@ -1159,8 +1267,8 @@ function bestCardHTML() {
     + '<button type="button" class="mnav" data-a="best-next" aria-label="Mois suivant"' + (b.key >= b.top ? ' disabled' : '') + '>' + ico('chev-r', 22) + '</button></div>';
   if (!B.items.length) return h + '<div class="bnone">Aucune vente en ' + esc(monthName(b.key)) + '. Le best seller apparaît dès la première vente du mois.</div></section>';
   var o = B.items[0], q = bsQty(o);
-  h += '<div class="b1"><div class="bn">' + esc(o.label) + '</div><div class="bs">' + bsCount(o) + (q ? ' · ' + esc(q) : '') + '</div>'
-    + '<div class="bg">Chiffre ' + money(o.rev) + ' · Gain ' + signed(o.gain) + '</div></div>';
+  h += '<div class="b1"><button type="button" class="bn bnb" data-a="item-sales" data-v="' + esc(o.label) + '" data-m="' + esc(b.key) + '">' + esc(o.label) + '</button><div class="bs">' + bsCount(o) + (q ? ' · ' + esc(q) : '') + '</div>'
+    + '<div class="bg">Chiffre ' + money(o.rev) + ' · Gain ' + pv(signed(o.gain)) + '</div></div>';
   if (B.items.length > 1) {
     h += '<ol class="bl">' + B.items.slice(1).map(function (x, i) {
       return '<li><span class="rk">' + (i + 2) + '</span><span class="nm">' + esc(x.label) + '</span><span class="ct">' + bsCount(x) + '</span></li>';
@@ -1175,7 +1283,7 @@ function recapHTML() {
   return '<section class="recap" id="recap"><div class="bt">' + ico('star', 20) + 'Bilan ' + esc(monthDe(R.key)) + '</div>'
     + '<div class="bn">' + esc(o.label) + '</div>'
     + '<div class="bs">Best seller du mois · ' + bsCount(o) + (q ? ' · ' + esc(q) : '') + '</div>'
-    + '<div class="bg">Le mois : ' + R.n + (R.n > 1 ? ' ventes' : ' vente') + ' · ' + money(R.total) + ' · bénéfice ' + signed(R.profit) + '</div>'
+    + '<div class="bg">Le mois : ' + R.n + (R.n > 1 ? ' ventes' : ' vente') + ' · ' + money(R.total) + ' · bénéfice ' + pv(signed(R.profit)) + '</div>'
     + '<div class="acts"><button type="button" class="btn sm" data-a="recap-see">Voir le classement</button><button type="button" class="btn ghost sm" data-a="recap-ok">OK</button></div></section>';
 }
 
@@ -1191,15 +1299,17 @@ function viewHome() {
       + stepCard(3, 'Enregistre une vente', 'Le bénéfice se calcule tout seul', 'sale-new') + '</div>';
   } else {
     h += recapHTML();
+    h += todayRdvHTML();
     h += chipsHTML();
     var pf = (t.profit > 0 ? '+' : t.profit < 0 ? '−' : '') + fmt(Math.abs(t.profit));
-    h += '<section class="hero"><div class="lbl">Ton bénéfice · ' + esc(perLabel()) + '</div><div class="big ' + (t.profit < 0 ? 'neg' : 'pos') + numSz(pf, 7, 9) + '">' + pf + '<small>DH</small></div>';
-    if (t.n) {
+    h += '<section class="hero"><div class="lbl">Ton bénéfice · ' + esc(perLabel()) + ' ' + pvBtn() + '</div><div class="big ' + (t.profit < 0 ? 'neg' : 'pos') + numSz(pf, 7, 9) + '">' + pv(pf) + '<small>DH</small></div>';
+    if (t.n || t.dep) {
       h += '<div class="eq">'
-        + eqRow('Ventes', '<em>' + t.n + (t.n > 1 ? ' ventes' : ' vente') + '</em>', money(t.total))
+        + (t.n ? eqRow('Ventes', '<em>' + t.n + (t.n > 1 ? ' ventes' : ' vente') + '</em>', money(t.total))
         + eqRow('Prix d’achat des articles', '', '− ' + money(t.cost))
-        + eqRow('Charges payées', '', '− ' + money(t.labour))
-        + '</div><div class="eqn">Bénéfice = ventes − prix d’achat − charges</div>';
+        + eqRow('Charges payées', '', '− ' + money(t.labour)) : '')
+        + (t.dep ? eqRow('Charges du magasin', '', '− ' + money(t.dep)) : '')
+        + '</div><div class="eqn">Bénéfice = ventes − prix d’achat − charges − charges du magasin</div>';
     } else {
       h += '<div class="sub">Aucune vente sur cette période.</div>';
     }
@@ -1207,12 +1317,12 @@ function viewHome() {
     h += bestCardHTML();
     if (B.sellers.length > 1 && B.sellers.some(function (o) { return o.who; })) {
       h += '<div class="sec">Ventes par vendeur</div><div class="list" id="sellers">' + B.sellers.map(function (o) {
-        return '<div class="row static"><div class="rmain"><div class="rt">' + esc(o.who || 'Sans vendeur') + '</div><div class="rm">' + o.n + (o.n > 1 ? ' ventes' : ' vente') + ' · bénéfice ' + signed(o.profit) + '</div></div><div class="rend"><span class="amt">' + money(o.total) + '</span></div></div>';
+        return '<button class="row" data-a="seller-sales" data-v="' + esc(o.who) + '"><div class="rmain"><div class="rt">' + esc(o.who || 'Sans vendeur') + '</div><div class="rm">' + o.n + (o.n > 1 ? ' ventes' : ' vente') + ' · bénéfice ' + pv(signed(o.profit)) + (o.dep ? ' · charges du magasin payées ' + money(o.dep) : '') + '</div></div><div class="rend"><span class="amt">' + money(o.total) + '</span></div></button>';
       }).join('') + '</div>';
     }
     if (B.paid.length) {
       h += '<div class="sec">Charges payées</div><div class="list" id="paid">' + B.paid.map(function (o) {
-        return '<div class="row static"><div class="rmain"><div class="rt">' + esc(o.who || 'Sans nom') + '</div><div class="rm">' + o.n + (o.n > 1 ? ' paiements' : ' paiement') + '</div></div><div class="rend"><span class="amt">' + money(o.amt) + '</span></div></div>';
+        return '<button class="row" data-a="paid-sales" data-v="' + esc(o.who) + '"><div class="rmain"><div class="rt">' + esc(o.who || 'Sans nom') + '</div><div class="rm">' + o.n + (o.n > 1 ? ' paiements' : ' paiement') + '</div></div><div class="rend"><span class="amt">' + money(o.amt) + '</span></div></button>';
       }).join('') + '</div>';
     }
     var max = 0; B.days.forEach(function (d) { if (d.total > max) max = d.total; });
@@ -1223,7 +1333,7 @@ function viewHome() {
     h += '<div class="tiles two">' + tile('Achats de stock', t.bought, true) + tile('Valeur du stock', stockValue(D, ix), true) + '</div>';
     if (B.top.length) {
       h += '<div class="sec">Les plus rentables</div><div class="list">' + B.top.map(function (o) {
-        return '<div class="row static"><div class="rmain"><div class="rt">' + esc(o.label) + '</div><div class="rm">' + fmtQ(o.q) + ' vendu' + (o.q > 1 ? 's' : '') + ' · ' + money(o.rev) + '</div></div><div class="rend"><span class="pill ' + (o.gain >= 0 ? 'pos' : 'neg') + '">' + signed(o.gain) + '</span></div></div>';
+        return '<button class="row" data-a="item-sales" data-v="' + esc(o.label) + '"><div class="rmain"><div class="rt">' + esc(o.label) + '</div><div class="rm">' + fmtQ(o.q) + ' vendu' + (o.q > 1 ? 's' : '') + ' · ' + money(o.rev) + '</div></div><div class="rend"><span class="pill ' + (o.gain >= 0 ? 'pos' : 'neg') + '">' + pv(signed(o.gain)) + '</span></div></button>';
       }).join('') + '</div>';
     }
     var low = X.P.map(function (p) { return { p: p, q: stockOf(p, ix) }; }).filter(function (o) { return o.q <= 2; })
@@ -1251,18 +1361,18 @@ function saleRow(v) {
   var title = items || 'Vente';
   var who = v.seller ? 'Vendeur : ' + v.seller : (v.client ? 'Client : ' + v.client : (v.by ? 'Par ' + v.by : ''));
   var note = String(v.note || '').trim();
-  return '<button class="row" data-a="sale-edit" data-id="' + esc(v.id) + '"><div class="rmain"><div class="rt clamp2">' + esc(title) + '</div>'
+  return '<button class="row" data-a="sale-view" data-id="' + esc(v.id) + '"><div class="rmain"><div class="rt clamp2">' + esc(title) + '</div>'
     + '<div class="rm">' + esc(fmtDate(v.date)) + (who ? ' · ' + esc(who) : '') + '</div>'
     + (t.charges.length ? '<div class="rm pay">Charges : ' + t.charges.map(function (c) { return '<span>' + esc(c.who ? c.who + ' ' + fmt(c.amt) : fmt(c.amt)) + '</span>'; }).join(' · ') + '</div>' : '')
     + (note ? '<div class="rm note">' + ico('edit', 15) + '<span>' + esc(note) + '</span></div>' : '') + '</div>'
-    + '<div class="rend"><span class="amt">' + money(t.total) + '</span><span class="pill ' + (t.profit >= 0 ? 'pos' : 'neg') + '">' + signed(t.profit) + '</span></div></button>';
+    + '<div class="rend"><span class="amt">' + money(t.total) + '</span><span class="pill ' + (t.profit >= 0 ? 'pos' : 'neg') + '">' + pv(signed(t.profit)) + '</span></div></button>';
 }
 function viewSales() {
   var r = periodRange(S.period), V = X.V.filter(function (v) { return inRange(v.date, r); });
   var h = chipsHTML();
   if (!V.length) return h + emptyBox('sales', 'Aucune vente', S.data.ventes.length ? 'Rien sur cette période. Essaie « Tout ».' : 'Enregistre ta première vente : le bénéfice se calcule tout seul.', 'Nouvelle vente', 'sale-new');
   var tot = 0, pro = 0; V.forEach(function (v) { var x = saleTotals(v); tot += x.total; pro += x.profit; });
-  h += '<div class="stats"><b>' + V.length + '</b> vente' + (V.length > 1 ? 's' : '') + ' · ' + money(tot) + ' · bénéfice <b class="' + (pro < 0 ? 'neg' : 'pos') + '">' + signed(pro) + '</b></div><div class="list">';
+  h += '<div class="stats"><b>' + V.length + '</b> vente' + (V.length > 1 ? 's' : '') + ' · ' + money(tot) + ' · bénéfice <b class="' + (pro < 0 ? 'neg' : 'pos') + '">' + pv(signed(pro)) + '</b></div><div class="list">';
   var cur = null;
   V.forEach(function (v) { if (v.date !== cur) { cur = v.date; h += '<div class="day">' + esc(dayLabel(v.date)) + '</div>'; } h += saleRow(v); });
   return h + '</div>';
@@ -1272,7 +1382,7 @@ function prodRow(p) {
   var ix = X.ix, q = stockOf(p, ix), st = stockState(q), cost = costOf(p, ix), sell = num(p.sell);
   return '<button class="row" data-a="prod-edit" data-id="' + esc(p.id) + '">' + thumbHTML(p)
     + '<div class="rmain"><div class="rt"><span class="code">' + esc(p.code) + '</span></div><div class="rs">' + esc(p.desc || '') + '</div>'
-    + '<div class="rm pay2"><span>Achat ' + fmt(cost) + '</span> · <span>Vente ' + fmt(sell) + '</span>' + (sell > 0 ? ' · <span>gain ' + fmt(sell - cost) + '</span>' : '') + '</div></div>'
+    + '<div class="rm pay2"><span>Achat ' + fmt(cost) + '</span> · <span>Vente ' + fmt(sell) + '</span>' + (sell > 0 ? ' · <span>gain ' + pv(fmt(sell - cost)) + '</span>' : '') + '</div></div>'
     + '<div class="rend"><span class="stk ' + st + '">' + fmtQ(q) + '</span><span class="stk-u">' + esc(unitName(p.unit, q)) + '</span></div></button>';
 }
 function stockRows() {
@@ -1312,7 +1422,131 @@ function viewSvc() {
       + '</div><div class="rend"><span class="amt">' + money(s.price) + '</span></div></button>';
   }).join('') + '</div>';
 }
-var VIEWS = { home: viewHome, sales: viewSales, stock: viewStock, buys: viewBuys, svc: viewSvc };
+/* ================= agenda : rendez-vous ================= */
+function todayRdvHTML() {
+  var t = isoDate(), L = S.data.rdv.filter(function (r) { return r.date === t && !r.done; }).sort(rdvSort);
+  if (!L.length) return '';
+  return '<section class="recap today"><div class="bt">' + ico('agenda', 20) + 'Rendez-vous aujourd’hui</div>' + L.map(function (r) {
+    return '<button type="button" class="trow" data-a="rdv-edit" data-id="' + esc(r.id) + '"><b>' + esc(r.time || '—') + '</b><span>' + esc(r.client || 'Client') + (r.what ? ' · ' + esc(r.what) : '') + '</span></button>';
+  }).join('') + '</section>';
+}
+function rdvRow(r) {
+  return '<button class="row" data-a="rdv-edit" data-id="' + esc(r.id) + '"><div class="rtime">' + esc(r.time || '—') + '</div>'
+    + '<div class="rmain"><div class="rt clamp2">' + esc(r.client || 'Client') + '</div>'
+    + (r.what ? '<div class="rs">' + esc(r.what) + '</div>' : '')
+    + '<div class="rm">' + esc(fmtDate(r.date)) + (r.phone ? ' · ' + esc(r.phone) : '') + '</div></div>'
+    + '<span class="rdone' + (r.done ? ' on' : '') + '" role="checkbox" aria-checked="' + (r.done ? 'true' : 'false') + '" aria-label="Marquer comme fait" data-a="rdv-toggle" data-id="' + esc(r.id) + '">' + ico('check', 18) + '</span></button>';
+}
+function rdvGroups(list) {
+  var h = '', cur = null, open = false;
+  list.forEach(function (r) {
+    if (r.date !== cur) { if (open) h += '</div>'; cur = r.date; h += '<div class="day">' + esc(dayLabel(r.date)) + '</div><div class="list">'; open = true; }
+    h += rdvRow(r);
+  });
+  return h + (open ? '</div>' : '');
+}
+function viewAgenda() {
+  var R = rdvSplit(S.data.rdv, isoDate());
+  if (!S.data.rdv.length) return emptyBox('agenda', 'Agenda vide', 'Note tes rendez-vous : client, heure et ce qu’il faut faire. Ils s’affichent au bon jour.', 'Nouveau rendez-vous', 'rdv-new');
+  var h = '<div class="stats"><b>' + R.up.length + '</b> rendez-vous à venir</div>';
+  h += R.up.length ? rdvGroups(R.up) : '<div class="sub">Aucun rendez-vous à venir.</div>';
+  if (R.past.length) h += '<div class="sec">Passés</div>' + rdvGroups(R.past.slice(0, 20));
+  return h;
+}
+
+/* ================= caisse : charges du magasin et argent pris ================= */
+function depRow(d) {
+  return '<button class="row" data-a="dep-edit" data-id="' + esc(d.id) + '"><div class="rmain"><div class="rt clamp2">' + esc(d.label || 'Charge') + '</div>'
+    + '<div class="rm">' + esc(fmtDate(d.date)) + ' · payé par ' + esc(d.who || '—') + (d.note ? ' · ' + esc(d.note) : '') + '</div></div>'
+    + '<div class="rend"><span class="amt">− ' + money(d.amt) + '</span></div></button>';
+}
+function retRow(r) {
+  return '<button class="row" data-a="ret-edit" data-id="' + esc(r.id) + '"><div class="rmain"><div class="rt">' + esc(r.who || 'Sans nom') + '</div>'
+    + '<div class="rm">' + esc(fmtDate(r.date)) + (r.note ? ' · ' + esc(r.note) : '') + '</div></div>'
+    + '<div class="rend"><span class="amt">' + money(r.amt) + '</span></div></button>';
+}
+function avRow(a) {
+  return '<button class="row" data-a="av-edit" data-id="' + esc(a.id) + '"><div class="rmain"><div class="rt clamp2">' + esc(a.client || 'Client') + '</div>'
+    + '<div class="rm">' + esc(fmtDate(a.date)) + (a.who ? ' · reçu par ' + esc(a.who) : '') + (a.note ? ' · ' + esc(a.note) : '') + '</div></div>'
+    + '<div class="rend"><span class="amt">' + money(a.amt) + '</span></div>'
+    + '<span class="rdone" role="checkbox" aria-checked="false" aria-label="Marquer comme livré et soldé" data-a="av-toggle" data-id="' + esc(a.id) + '">' + ico('check', 18) + '</span></button>';
+}
+function viewCaisse() {
+  var r = periodRange(S.period), L = S.data.depenses.filter(function (d) { return inRange(d.date, r); }).sort(cmpDesc);
+  var tot = 0; L.forEach(function (d) { tot += num(d.amt); });
+  var h = chipsHTML();
+  h += '<div class="sec">Charges du magasin</div>';
+  h += '<div class="stats"><b>' + L.length + '</b> charge' + (L.length > 1 ? 's' : '') + ' · <b>' + money(tot) + '</b> · diminue le bénéfice</div>';
+  h += '<button type="button" class="btn sec2 block" data-a="dep-new">' + ico('plus', 18) + 'Ajouter une charge</button>';
+  if (L.length) {
+    var by = {}, order = [];
+    L.forEach(function (d) { var k = norm(d.who) || '_'; if (!by[k]) { by[k] = { who: String(d.who || '').trim() || 'Sans nom', amt: 0 }; order.push(k); } by[k].amt += num(d.amt); });
+    order.sort(function (a, b) { return by[b].amt - by[a].amt; });
+    h += '<div class="tiles two">' + order.map(function (k) { return tile('Payé par ' + by[k].who, by[k].amt, true); }).join('') + '</div>';
+  }
+  h += L.length ? '<div class="list">' + L.map(depRow).join('') + '</div>' : '<div class="sub">Électricité, loyer, eau… Ajoute une charge quand quelqu’un la paye.</div>';
+  var AV = avancesOpen(S.data);
+  h += '<div class="sec">Avances clients</div>';
+  h += '<div class="stats"><b>' + AV.n + '</b> avance' + (AV.n > 1 ? 's' : '') + ' en attente · <b>' + money(AV.total) + '</b> reçus avant livraison (pas encore du bénéfice)</div>';
+  h += '<button type="button" class="btn sec2 block" data-a="av-new">' + ico('plus', 18) + 'Noter une avance client</button>';
+  if (AV.list.length) h += '<div class="list">' + AV.list.map(avRow).join('') + '</div>';
+  else h += '<div class="sub">Quand un client te donne un acompte, note-le ici. Il reste en attente jusqu’à la livraison.</div>';
+  var B = retraitsBy(S.data), R = S.data.retraits.slice().sort(cmpDesc);
+  h += '<div class="sec">Argent pris (depuis le début)</div>';
+  if (B.length) h += '<div class="tiles two">' + B.map(function (o) { return tile(o.who, o.amt, true); }).join('') + '</div>';
+  h += '<button type="button" class="btn sec2 block" data-a="ret-new">' + ico('plus', 18) + 'Noter de l’argent pris</button>';
+  if (R.length) h += '<div class="list">' + R.slice(0, 30).map(retRow).join('') + '</div>';
+  else h += '<div class="sub">Note ici l’argent que toi ou ton associé avez pris de la caisse.</div>';
+  return h;
+}
+var VIEWS = { home: viewHome, sales: viewSales, stock: viewStock, buys: viewBuys, svc: viewSvc, agenda: viewAgenda, caisse: viewCaisse };
+
+/* ================= détails : ventes d’une personne, d’un article, fiche d’une vente ================= */
+function periodLabel() { return perLabel(); }
+function openSalesList(title, pred, range, sub, month) {
+  var L = S.data.ventes.slice().sort(cmpDesc).filter(function (v) {
+    if (month ? monthKey(v.date) !== month : !inRange(v.date, range)) return false;
+    return pred(v);
+  });
+  var tot = 0, pro = 0; L.forEach(function (v) { var x = saleTotals(v); tot += x.total; pro += x.profit; });
+  var body = L.length
+    ? '<div class="stats"><b>' + L.length + '</b> vente' + (L.length > 1 ? 's' : '') + ' · ' + esc(sub) + ' · ' + money(tot) + ' · bénéfice <b class="' + (pro < 0 ? 'neg' : 'pos') + '">' + pv(signed(pro)) + '</b></div><div class="list">'
+      + (function () { var cur = null, h = ''; L.forEach(function (v) { if (v.date !== cur) { cur = v.date; h += '<div class="day">' + esc(dayLabel(v.date)) + '</div>'; } h += saleRow(v); }); return h; })() + '</div>'
+    : '<div class="empty"><h3>Aucune vente</h3><p>Rien sur cette période.</p></div>';
+  openSheet({ title: title, body: body, foot: '<button class="btn ghost block" data-a="sheet-close">Fermer</button>' });
+}
+function dlRow(a, b, c) {
+  return '<div class="dl"><div class="dlm"><b>' + a + '</b>' + (b ? '<small>' + b + '</small>' : '') + '</div><span class="dlv">' + c + '</span></div>';
+}
+function openSaleView(id) {
+  var v = find('ventes', id);
+  if (!v) { toast('Vente introuvable.'); return; }
+  var t = saleTotals(v), ls = v.lines || [];
+  var h = '<div class="svh"><div class="lbl">Montant de la vente</div><div class="svb">' + money(t.total) + '</div>'
+    + '<div class="svp ' + (t.profit < 0 ? 'neg' : 'pos') + '">Bénéfice ' + pv(signed(t.profit)) + '</div>'
+    + '<div class="svd">' + esc(dayLabel(v.date)) + '</div></div>';
+  h += '<div class="sec">Qui</div><div class="card">'
+    + dlRow('Vendeur', '', esc(v.seller || '—'))
+    + (v.client ? dlRow('Client', '', esc(v.client)) : '')
+    + (v.by ? dlRow('Enregistré par', '', esc(v.by)) : '') + '</div>';
+  h += '<div class="sec">Articles</div><div class="card">' + (ls.length ? ls.map(function (l) {
+    var q = num(l.q), p = num(l.price), c = num(l.cost);
+    return dlRow(esc(l.label), (q !== 1 ? esc(fmtQ(q)) + ' × ' : '') + esc(money(p)) + (l.k === 'p' ? ' · achat ' + esc(money(c)) : ''), esc(money(q * p)));
+  }).join('') : '<small class="mut">Aucun article.</small>') + '</div>';
+  h += '<div class="sec">Calcul</div><div class="eq">'
+    + eqRow('Ventes', '', money(t.total))
+    + eqRow('Prix d’achat des articles', '', '− ' + money(t.cost))
+    + eqRow('Charges payées', '', '− ' + money(t.labour)) + '</div>'
+    + '<div class="eqn">Bénéfice = ventes − prix d’achat − charges</div>';
+  if (t.charges.length) h += '<div class="sec">Charges payées</div><div class="card">' + t.charges.map(function (c) {
+    return dlRow(esc(c.who || 'Sans nom'), 'payé sur cette vente', '− ' + esc(money(c.amt)));
+  }).join('') + '</div>';
+  if (String(v.note || '').trim()) h += '<div class="sec">Remarques</div><div class="card"><p class="svn">' + esc(v.note) + '</p></div>';
+  openSheet({
+    title: 'Détails de la vente', body: h,
+    foot: '<button class="btn ghost" data-a="sheet-close">Fermer</button><button class="btn" data-a="sale-edit-from" data-id="' + esc(v.id) + '">Modifier</button>'
+  });
+}
 
 /* ================= champs de formulaire ================= */
 function fld(id, label, v, o) {
@@ -1498,7 +1732,7 @@ function saveSale() {
     var t = saleTotals(doc);
     if (SF.id) S.st.put('ventes', SF.id, doc); else S.st.add('ventes', doc);
     closeSheet();
-    toast('Vente enregistrée · bénéfice ' + signed(t.profit));
+    toast('Vente enregistrée');
   });
 }
 /* ---- saisie avec liste déroulante : on tape 2 lettres, la liste se filtre ---- */
@@ -1574,7 +1808,7 @@ function marginHTML() {
   var sell = num(val('pf-sell')), cost = PF.fixedCost != null ? PF.fixedCost : num(val('pf-buy'));
   if (!(sell > 0)) return '';
   var m = sell - cost, pc = Math.round(m / sell * 100);
-  return 'Gain par unité : <b class="' + (m < 0 ? 'neg' : 'pos') + '">' + signed(m) + '</b> (' + pc + ' %)';
+  return 'Gain par unité : <b class="' + (m < 0 ? 'neg' : 'pos') + '">' + pv(signed(m)) + '</b> (' + pc + ' %)';
 }
 function openProd(id) {
   var p = id ? find('produits', id) : null, ix = indexData(S.data);
@@ -1732,6 +1966,122 @@ function saveSvc() {
   closeSheet(); toast(s ? 'Service modifié' : 'Service ajouté');
 }
 
+/* ================= formulaires agenda, charges, argent pris ================= */
+var RF = null, DF = null, TF = null, AVF = null;
+var CHG_HINTS = ['Électricité', 'Eau', 'Loyer', 'Internet', 'Freelancer', 'Transport', 'Fournitures'];
+function dateFld(id, v) { return '<label class="f"><span>Date</span><input id="' + id + '" type="date" value="' + esc(v || '') + '"></label>'; }
+function timeFld(id, v) { return '<label class="f"><span>Heure</span><input id="' + id + '" type="time" value="' + esc(v || '') + '"></label>'; }
+function chipRow(list, target) {
+  var seen = {}, out = [];
+  list.forEach(function (n) { var k = norm(n); if (k && !seen[k]) { seen[k] = 1; out.push(n); } });
+  if (!out.length) return '';
+  return '<div class="nchips">' + out.map(function (n) { return '<button type="button" class="nchip" data-a="pick-to" data-t="' + target + '" data-v="' + esc(n) + '">' + esc(n) + '</button>'; }).join('') + '</div>';
+}
+function delBtn(act, label) { return '<button class="btn danger block" style="margin-top:20px" data-a="' + act + '">' + esc(label) + '</button>'; }
+
+function openRdv(id) {
+  var r = id ? find('rdv', id) : null;
+  RF = { id: r ? r.id : null };
+  openSheet({
+    title: r ? 'Modifier le rendez-vous' : 'Nouveau rendez-vous',
+    body: '<div class="grid2">' + dateFld('rv-date', r ? r.date : isoDate()) + timeFld('rv-time', r ? r.time : '') + '</div>'
+      + fld('rv-client', 'Client', r ? r.client : '', { ph: 'Nom du client', cap: 'words' })
+      + '<label class="f"><span>Téléphone</span><input id="rv-phone" type="tel" inputmode="tel" autocomplete="off" placeholder="06…" value="' + esc(r ? r.phone || '' : '') + '"></label>'
+      + fld('rv-what', 'Ce qu’il faut faire', r ? r.what : '', { ph: 'Ex. Habillage Clio, film teinté' })
+      + '<label class="f"><span>Remarques</span><textarea id="rv-note" rows="2" autocapitalize="sentences" placeholder="Facultatif">' + esc(r ? r.note || '' : '') + '</textarea></label>'
+      + '<label class="ck"><input type="checkbox" id="rv-done"' + (r && r.done ? ' checked' : '') + '><span>Rendez-vous terminé</span></label>'
+      + (RF.id ? '<button class="btn sec2 block" style="margin-top:16px" data-a="rdv-ics">' + ico('share', 18) + 'Ajouter à l’agenda du téléphone</button>' + delBtn('rdv-del', 'Supprimer ce rendez-vous') : ''),
+    foot: '<button class="btn ghost" data-a="sheet-close">Annuler</button><button class="btn" data-a="rdv-save">Enregistrer</button>'
+  });
+}
+function saveRdv() {
+  var client = val('rv-client').trim();
+  if (!client) { toast('Écris le nom du client.'); return; }
+  var r = RF.id ? find('rdv', RF.id) : null;
+  var doc = { date: val('rv-date') || isoDate(), time: val('rv-time') || '', client: client, phone: val('rv-phone').trim(), what: val('rv-what').trim(),
+    note: val('rv-note').trim(), done: !!(document.getElementById('rv-done') || {}).checked, ts: r ? (r.ts || Date.now()) : Date.now() };
+  if (r) S.st.put('rdv', r.id, doc); else S.st.add('rdv', doc);
+  closeSheet(); toast(r ? 'Rendez-vous modifié' : 'Rendez-vous ajouté');
+}
+
+function openDep(id) {
+  var d = id ? find('depenses', id) : null;
+  DF = { id: d ? d.id : null };
+  openSheet({
+    title: d ? 'Modifier la charge' : 'Charge du magasin',
+    body: '<p class="mut" style="margin-top:6px">Électricité, loyer, eau… Cette somme diminue le bénéfice, et celui de la personne qui l’a payée.</p>'
+      + fld('dp-label', 'Pour quoi ?', d ? d.label : '', { ph: 'Électricité' })
+      + chipRow(depLabels(S.data).concat(CHG_HINTS).slice(0, 9), 'dp-label')
+      + '<div class="grid2" style="margin-top:12px">' + moneyFld('dp-amt', 'Montant', d ? fmtIn(d.amt) : '') + dateFld('dp-date', d ? d.date : isoDate()) + '</div>'
+      + fld('dp-who', 'Qui a payé ?', d ? d.who : S.who || '', { ph: 'Ex. Ahmed', cap: 'words' })
+      + chipRow(sellersList(S.data, S.who).slice(0, 6), 'dp-who')
+      + '<label class="f"><span>Remarques</span><textarea id="dp-note" rows="2" autocapitalize="sentences" placeholder="Facultatif">' + esc(d ? d.note || '' : '') + '</textarea></label>'
+      + (DF.id ? delBtn('dep-del', 'Supprimer cette charge') : ''),
+    foot: '<button class="btn ghost" data-a="sheet-close">Annuler</button><button class="btn" data-a="dep-save">Enregistrer</button>'
+  });
+}
+function saveDep() {
+  var label = val('dp-label').trim(), amt = num(val('dp-amt')), who = val('dp-who').trim();
+  if (!label) { toast('Écris pour quoi c’est (ex. Électricité).'); return; }
+  if (amt <= 0) { toast('Écris le montant payé.'); return; }
+  if (!who) { toast('Écris qui a payé.'); return; }
+  var d = DF.id ? find('depenses', DF.id) : null;
+  var doc = { date: val('dp-date') || isoDate(), label: label, amt: r2(amt), who: who, note: val('dp-note').trim(), ts: d ? (d.ts || Date.now()) : Date.now() };
+  if (d) S.st.put('depenses', d.id, doc); else S.st.add('depenses', doc);
+  closeSheet(); toast(d ? 'Charge modifiée' : 'Charge ajoutée');
+}
+
+function openRet(id) {
+  var r = id ? find('retraits', id) : null;
+  TF = { id: r ? r.id : null };
+  openSheet({
+    title: r ? 'Modifier l’argent pris' : 'Argent pris',
+    body: '<p class="mut" style="margin-top:6px">Note l’argent que tu as pris de la caisse, toi ou ton associé. Ça ne change pas le bénéfice.</p>'
+      + fld('rt-who', 'Qui a pris l’argent ?', r ? r.who : S.who || '', { ph: 'Ex. Ahmed', cap: 'words' })
+      + chipRow(sellersList(S.data, S.who).slice(0, 6), 'rt-who')
+      + '<div class="grid2" style="margin-top:12px">' + moneyFld('rt-amt', 'Montant', r ? fmtIn(r.amt) : '') + dateFld('rt-date', r ? r.date : isoDate()) + '</div>'
+      + '<label class="f"><span>Remarques</span><textarea id="rt-note" rows="2" autocapitalize="sentences" placeholder="Ex. Loyer du mois, achat matériel">' + esc(r ? r.note || '' : '') + '</textarea></label>'
+      + (TF.id ? delBtn('ret-del', 'Supprimer cette somme') : ''),
+    foot: '<button class="btn ghost" data-a="sheet-close">Annuler</button><button class="btn" data-a="ret-save">Enregistrer</button>'
+  });
+}
+function saveRet() {
+  var who = val('rt-who').trim(), amt = num(val('rt-amt'));
+  if (!who) { toast('Écris qui a pris l’argent.'); return; }
+  if (amt <= 0) { toast('Écris le montant.'); return; }
+  var r = TF.id ? find('retraits', TF.id) : null;
+  var doc = { date: val('rt-date') || isoDate(), who: who, amt: r2(amt), note: val('rt-note').trim(), ts: r ? (r.ts || Date.now()) : Date.now() };
+  if (r) S.st.put('retraits', r.id, doc); else S.st.add('retraits', doc);
+  closeSheet(); toast(r ? 'Modifié' : 'Noté');
+}
+
+function openAv(id) {
+  var a = id ? find('avances', id) : null;
+  AVF = { id: a ? a.id : null };
+  openSheet({
+    title: a ? 'Modifier l’avance' : 'Avance client',
+    body: '<p class="mut" style="margin-top:6px">Argent reçu d’un client avant la livraison. Il ne compte dans le bénéfice qu’une fois la vente faite.</p>'
+      + fld('av-client', 'Client', a ? a.client : '', { ph: 'Nom du client', cap: 'words' })
+      + '<div class="grid2" style="margin-top:12px">' + moneyFld('av-amt', 'Montant reçu', a ? fmtIn(a.amt) : '') + dateFld('av-date', a ? a.date : isoDate()) + '</div>'
+      + fld('av-who', 'Reçu par', a ? a.who : S.who || '', { ph: 'Ex. Ahmed', cap: 'words' })
+      + chipRow(sellersList(S.data, S.who).slice(0, 6), 'av-who')
+      + '<label class="f"><span>Ce qu’il a commandé</span><textarea id="av-note" rows="2" autocapitalize="sentences" placeholder="Ex. Habillage Clio, film teinté">' + esc(a ? a.note || '' : '') + '</textarea></label>'
+      + '<label class="ck"><input type="checkbox" id="av-done"' + (a && a.done ? ' checked' : '') + '><span>Livré et soldé</span></label>'
+      + (AVF.id ? delBtn('av-del', 'Supprimer cette avance') : ''),
+    foot: '<button class="btn ghost" data-a="sheet-close">Annuler</button><button class="btn" data-a="av-save">Enregistrer</button>'
+  });
+}
+function saveAv() {
+  var client = val('av-client').trim(), amt = num(val('av-amt'));
+  if (!client) { toast('Écris le nom du client.'); return; }
+  if (amt <= 0) { toast('Écris le montant reçu.'); return; }
+  var a = AVF.id ? find('avances', AVF.id) : null;
+  var doc = { date: val('av-date') || isoDate(), client: client, amt: r2(amt), who: val('av-who').trim(), note: val('av-note').trim(),
+    done: !!(document.getElementById('av-done') || {}).checked, ts: a ? (a.ts || Date.now()) : Date.now() };
+  if (a) S.st.put('avances', a.id, doc); else S.st.add('avances', doc);
+  closeSheet(); toast(a ? 'Avance modifiée' : 'Avance notée');
+}
+
 /* ================= réglages, partage, assistant ================= */
 function shareCard() {
   if (S.mode === 'cloud') {
@@ -1751,10 +2101,10 @@ function openSettings() {
     + '<div class="setcard"><h3>Apparence</h3><p>Choisis le fond de l’application.</p><div class="seg" style="margin-top:12px"><button type="button" class="' + (S.theme !== 'dark' ? 'on' : '') + '" data-a="theme" data-v="light">Clair</button><button type="button" class="' + (S.theme === 'dark' ? 'on' : '') + '" data-a="theme" data-v="dark">Sombre</button></div></div>'
     + shareCard()
     + '<div class="setcard"><h3>Données</h3><p>Exporte pour Excel, ou garde une sauvegarde complète.</p><input type="file" id="rs-file" accept=".json,application/json" hidden>'
-    + '<div class="acts"><button class="btn sec2 sm" data-a="exp" data-v="sales">Ventes (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="buys">Achats (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="stock">Stock (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="backup">Sauvegarde</button><button class="btn ghost sm wide" data-a="restore">Restaurer une sauvegarde</button></div></div>'
+    + '<div class="acts"><button class="btn sec2 sm" data-a="exp" data-v="sales">Ventes (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="buys">Achats (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="depenses">Charges (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="stock">Stock (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="backup">Sauvegarde</button><button class="btn ghost sm wide" data-a="restore">Restaurer une sauvegarde</button></div></div>'
     + (S.mode === 'local' ? '<div class="setcard"><h3>Effacer</h3><p>Supprime toutes les données d’essai de ce téléphone.</p><div class="acts"><button class="btn danger sm" data-a="wipe">Tout effacer</button></div></div>' : '')
     + (S.mode !== 'claude' ? '<div class="setcard"><h3>Écran d’accueil</h3><p>iPhone : ouvre l’application dans Safari, touche le bouton Partager, puis « Sur l’écran d’accueil ». Android : menu du navigateur, puis « Ajouter à l’écran d’accueil ».</p></div>' : '')
-    + '<div class="tiny">ZR Carz · version 1.5</div></div>';
+    + '<div class="tiny">ZR Carz · version 1.6</div></div>';
   openSheet({ title: 'Réglages', body: h, foot: '<button class="btn block" data-a="sheet-close">Fermer</button>' });
 }
 function exportData(kind) {
@@ -1762,6 +2112,7 @@ function exportData(kind) {
   if (kind === 'sales') { name = 'zr-carz-ventes-' + d + '.csv'; text = csvSales(D); }
   else if (kind === 'buys') { name = 'zr-carz-achats-' + d + '.csv'; text = csvBuys(D); }
   else if (kind === 'stock') { name = 'zr-carz-stock-' + d + '.csv'; text = csvStock(D); }
+  else if (kind === 'depenses') { name = 'zr-carz-charges-magasin-' + d + '.csv'; text = csvDepenses(D); }
   else { name = 'zr-carz-sauvegarde-' + d + '.json'; text = makeBackup(D); mime = 'application/json'; }
   return saveText(name, mime, text).catch(function (e) { if (!e || e.code !== 'declined') toast('Export impossible pour le moment.'); });
 }
@@ -1870,7 +2221,7 @@ function openWelcome(joined) {
 var ACT = {
   tab: function (el) { S.tab = el.dataset.v; window.scrollTo(0, 0); render(); },
   period: function (el) { S.period = el.dataset.v; render(); },
-  fab: function () { ({ home: openSale, sales: openSale, stock: openProd, buys: openBuy, svc: openSvc })[S.tab](); },
+  fab: function () { ({ home: openSale, sales: openSale, stock: openProd, buys: openBuy, svc: openSvc, agenda: openRdv, caisse: openDep })[S.tab](); },
   settings: function () { openSettings(); },
   'sheet-close': function () { closeSheet(); },
   'best-prev': function () { var b = bsBounds(); S.bsM = shiftMonth(b.key, -1); render(); },
@@ -1883,12 +2234,49 @@ var ACT = {
     var el = document.getElementById('best'); if (el && el.scrollIntoView) { try { el.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) { } }
   },
   'sale-new': function () { openSale(); }, 'prod-new': function () { openProd(); }, 'buy-new': function () { openBuy(); }, 'svc-new': function () { openSvc(); },
-  'sale-edit': function (el) { openSale(el.dataset.id); }, 'prod-edit': function (el) { openProd(el.dataset.id); },
+  'sale-edit': function (el) { openSale(el.dataset.id); },
+  'sale-view': function (el) { openSaleView(el.dataset.id); },
+  'sale-edit-from': function (el) { closeSheet(); openSale(el.dataset.id); },
+  'seller-sales': function (el) { openSalesList('Ventes de ' + (el.dataset.v || 'sans vendeur'), function (v) { return norm(v.seller) === norm(el.dataset.v); }, periodRange(S.period), periodLabel()); },
+  'paid-sales': function (el) { openSalesList('Charges payées par ' + (el.dataset.v || 'sans nom'), function (v) { return chargesOf(v).some(function (c) { return norm(c.who) === norm(el.dataset.v); }); }, periodRange(S.period), periodLabel()); },
+  'item-sales': function (el) {
+    var k = norm(el.dataset.v), m = el.dataset.m;
+    openSalesList(el.dataset.v, function (v) { return (v.lines || []).some(function (l) { return norm(l.label) === k; }); }, m ? null : periodRange(S.period), m ? monthName(m, true) : periodLabel(), m);
+  }, 'prod-edit': function (el) { openProd(el.dataset.id); },
   'buy-edit': function (el) { openBuy(el.dataset.id); }, 'svc-edit': function (el) { openSvc(el.dataset.id); },
   'sale-save': function () { saveSale(); }, 'prod-save': function () { saveProd(); }, 'buy-save': function () { saveBuy(); }, 'svc-save': function () { saveSvc(); },
   'sale-del': function () { delRec('ventes', SF.id, 'Supprimer cette vente ?', 'Le stock des produits vendus est remis à jour.'); },
   'prod-del': function () { delRec('produits', PF.id, 'Supprimer ce produit ?', 'Les ventes et achats déjà enregistrés restent dans l’historique.'); },
   'buy-del': function () { delRec('achats', AF.id, 'Supprimer cet achat ?', 'Le stock est remis à jour.'); },
+  'rdv-new': function () { openRdv(); }, 'rdv-edit': function (el) { openRdv(el.dataset.id); }, 'rdv-save': function () { saveRdv(); },
+  'rdv-del': function () { delRec('rdv', RF.id, 'Supprimer ce rendez-vous ?', 'Il disparaîtra de l’agenda.'); },
+  'rdv-toggle': function (el) {
+    var r = find('rdv', el.dataset.id); if (!r) return;
+    S.st.put('rdv', r.id, Object.assign({}, r, { done: !r.done }));
+    toast(r.done ? 'Rendez-vous remis à venir' : 'Rendez-vous marqué comme fait');
+  },
+  'rdv-ics': function () {
+    var r = RF.id ? find('rdv', RF.id) : null; if (!r) return;
+    var txt = icsText(r); if (!txt) { toast('Donne une date au rendez-vous.'); return; }
+    saveText('rendez-vous-' + (r.date || '') + '-' + (r.client || 'client').replace(/[^A-Za-z0-9À-ÿ]+/g, '-') + '.ics', 'text/calendar', txt)
+      .catch(function (e) { if (!e || e.name !== 'AbortError') toast('Export impossible pour le moment.'); });
+  },
+  'dep-new': function () { openDep(); }, 'dep-edit': function (el) { openDep(el.dataset.id); }, 'dep-save': function () { saveDep(); },
+  'dep-del': function () { delRec('depenses', DF.id, 'Supprimer cette charge ?', 'Le bénéfice sera recalculé sans elle.'); },
+  'ret-new': function () { openRet(); }, 'ret-edit': function (el) { openRet(el.dataset.id); }, 'ret-save': function () { saveRet(); },
+  'ret-del': function () { delRec('retraits', TF.id, 'Supprimer cette somme ?', 'Elle disparaîtra de la liste.'); },
+  'av-new': function () { openAv(); }, 'av-edit': function (el) { openAv(el.dataset.id); }, 'av-save': function () { saveAv(); },
+  'av-del': function () { delRec('avances', AVF.id, 'Supprimer cette avance ?', 'Elle disparaîtra de la liste.'); },
+  'av-toggle': function (el) {
+    var a = find('avances', el.dataset.id); if (!a) return;
+    S.st.put('avances', a.id, Object.assign({}, a, { done: !a.done }));
+    toast(a.done ? 'Avance remise en attente' : 'Avance soldée');
+  },
+  'pick-to': function (el) {
+    var i = document.getElementById(el.dataset.t); if (!i) return;
+    i.value = el.dataset.v;
+    Array.prototype.forEach.call(el.parentNode.children, function (b) { b.classList.toggle('on', b === el); });
+  },
   'svc-del': function () { delRec('services', VF.id, 'Supprimer ce service ?', 'Les ventes déjà enregistrées restent dans l’historique.'); },
   'ac-pick': function (el) { var o = AC.list[+el.dataset.i]; if (!o) return; var at = addCatalogLine(o.k, o.id); acClear(); SF.flash = at; refreshSale(); },
   'ac-free': function () { var t = AC.q; acClear(); addFreeLine(t); },
@@ -1908,6 +2296,7 @@ var ACT = {
     SF.charges[i].who = el.dataset.v; refreshCharges(); focusChg(i, 'ca');
   },
   theme: function (el) { applyTheme(el.dataset.v); syncSeg(el); },
+  'pv-toggle': function () { document.body.classList.toggle('show-profit'); },
   'q-inc': function (el) { var l = SF.lines[+el.dataset.i]; l.q = fmtQ(num(l.q) + 1); refreshSale(); },
   'q-dec': function (el) { var l = SF.lines[+el.dataset.i]; l.q = fmtQ(Math.max(1, num(l.q) - 1)); refreshSale(); },
   unit: function (el) { PF.unit = el.dataset.v; syncSeg(el); },
