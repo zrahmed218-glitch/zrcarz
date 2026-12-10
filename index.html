@@ -419,6 +419,20 @@ mark{background:var(--hl);color:inherit;border-radius:3px;padding:0 1px}
 .pvbtn{border:0;background:none;color:var(--dim);padding:2px 6px;margin-left:4px;vertical-align:middle;display:inline-grid;place-items:center;border-radius:8px}
 .pvbtn:active{background:var(--card2)}
 
+/* ---- v1.8 : dossiers du stock ---- */
+.folders{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.fcard{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;text-align:left;color:var(--txt);font:inherit;display:flex;flex-direction:column;gap:4px;min-width:0;cursor:pointer}
+.fcard:active{transform:scale(.98)}
+.fi{width:38px;height:38px;border-radius:12px;background:var(--card2);display:grid;place-items:center;color:var(--acct);margin-bottom:6px}
+.fn{font-weight:700;font-size:16px;overflow-wrap:anywhere}
+.fm{font-size:13px;color:var(--mut)}
+.fc{font-size:13px;color:var(--mut)}
+.fc b{color:var(--txt)}
+.fhead{display:flex;align-items:center;gap:10px;margin:8px 0 12px;flex-wrap:wrap}
+.fht{flex:1;min-width:0}
+.fht b{display:block;font-size:18px}
+.fht small{color:var(--mut)}
+
 </style>
 </head>
 <body>
@@ -442,7 +456,7 @@ mark{background:var(--hl);color:inherit;border-radius:3px;padding:0 1px}
 (function () {
 'use strict';
 /* ================= constantes ================= */
-var COLS = ['produits', 'services', 'ventes', 'achats', 'rdv', 'depenses', 'retraits', 'avances'];
+var COLS = ['produits', 'services', 'ventes', 'achats', 'rdv', 'depenses', 'retraits', 'avances', 'dossiers'];
 var UNITS = [
   { k: 'piece', one: 'pièce', many: 'pièces' },
   { k: 'rouleau', one: 'rouleau', many: 'rouleaux' },
@@ -524,7 +538,7 @@ function indexData(D) {
     var x = a.date || '', y = b.date || '';
     return x < y ? -1 : x > y ? 1 : (a.ts || 0) - (b.ts || 0);
   });
-  A.forEach(function (a) { if (!a.pid) return; bought[a.pid] = (bought[a.pid] || 0) + num(a.q); last[a.pid] = num(a.price); });
+  A.forEach(function (a) { if (!a.pid) return; bought[a.pid] = (bought[a.pid] || 0) + num(a.q); last[a.pid] = num(a.price) + (num(a.q) > 0 ? num(a.imp) / num(a.q) : 0); });
   (D.ventes || []).forEach(function (v) {
     (v.lines || []).forEach(function (l) { if (l.k === 'p' && l.pid) sold[l.pid] = (sold[l.pid] || 0) + num(l.q); });
   });
@@ -703,7 +717,7 @@ function bilan(D, period, now) {
       var q = num(l.q); o.q += q; o.rev += q * num(l.price); o.gain += q * (num(l.price) - num(l.cost));
     });
   });
-  (D.achats || []).forEach(function (a) { if (inRange(a.date, r)) { t.bought += num(a.q) * num(a.price); t.nb++; } });
+  (D.achats || []).forEach(function (a) { if (inRange(a.date, r)) { t.bought += num(a.q) * num(a.price) + num(a.imp); t.nb++; } });
   /* charges du magasin (électricité, loyer…) : elles diminuent le bénéfice, et celui de la personne qui les a payées */
   (D.depenses || []).forEach(function (d) {
     if (!inRange(d.date, r)) return;
@@ -796,6 +810,34 @@ function monthRecap(D, now, dismissed) {
   return B.n && B.items.length ? B : null;
 }
 
+/* dossiers du stock : un dossier existe s'il a été créé ou si un produit y est rangé */
+function folderNames(D) {
+  var seen = {}, out = [];
+  function add(n) { n = String(n || '').trim(); var k = norm(n); if (!k || seen[k]) return; seen[k] = 1; out.push(n); }
+  (D.dossiers || []).forEach(function (d) { add(d.name); });
+  (D.produits || []).forEach(function (p) { add(p.folder); });
+  return out.sort(function (a, b) { return a.localeCompare(b, 'fr'); });
+}
+/* un nom tapé à la main reprend l'écriture d'un dossier existant (LMD = lmd) */
+function resolveFolder(D, n) {
+  n = String(n || '').trim(); var k = norm(n), hit = null;
+  folderNames(D).forEach(function (f) { if (!hit && norm(f) === k) hit = f; });
+  return hit || n;
+}
+function capitalOf(list, ix) { var v = 0; list.forEach(function (p) { var q = stockOf(p, ix); if (q > 0) v += q * costOf(p, ix); }); return r2(v); }
+/* ce qu'une pièce a rapporté dans les ventes (avant charges du magasin) */
+function productResults(D, pid) {
+  var n = 0, rev = 0, margin = 0, sales = 0;
+  (D.ventes || []).forEach(function (v) {
+    var hit = false;
+    (v.lines || []).forEach(function (l) {
+      if (l.k !== 'p' || l.pid !== pid) return;
+      var q = num(l.q); n += q; rev += q * num(l.price); margin += q * (num(l.price) - num(l.cost)); hit = true;
+    });
+    if (hit) sales++;
+  });
+  return { q: r3(n), rev: r2(rev), margin: r2(margin), sales: sales };
+}
 function stockValue(D, ix) {
   var v = 0;
   (D.produits || []).forEach(function (p) { var q = stockOf(p, ix); if (q > 0) v += q * costOf(p, ix); });
@@ -1025,8 +1067,8 @@ function makeCloudStore(cfg, hooks, opt) {
 
 /* ================= interface ================= */
 var S = {
-  tab: 'home', period: 'week', q: '', who: '', mode: '', cfg: null, st: null, unsubs: [],
-  data: { produits: [], services: [], ventes: [], achats: [], rdv: [], depenses: [], retraits: [], avances: [] }, meta: {}, got: {},
+  tab: 'home', period: 'week', q: '', folder: null, who: '', mode: '', cfg: null, st: null, unsubs: [],
+  data: { produits: [], services: [], ventes: [], achats: [], rdv: [], depenses: [], retraits: [], avances: [], dossiers: [] }, meta: {}, got: {},
   ready: false, err: false, note: '', theme: 'light', bsM: ''
 };
 var viewEl, sheetsEl, toastEl, X = null, readyTimer = null, pendingRender = false, toastT = null, errT = 0;
@@ -1382,19 +1424,52 @@ function prodRow(p) {
   var ix = X.ix, q = stockOf(p, ix), st = stockState(q), cost = costOf(p, ix), sell = num(p.sell);
   return '<button class="row" data-a="prod-edit" data-id="' + esc(p.id) + '">' + thumbHTML(p)
     + '<div class="rmain"><div class="rt"><span class="code">' + esc(p.code) + '</span></div><div class="rs">' + esc(p.desc || '') + '</div>'
-    + '<div class="rm pay2"><span>Achat ' + fmt(cost) + '</span> · <span>Vente ' + fmt(sell) + '</span>' + (sell > 0 ? ' · <span>gain ' + pv(fmt(sell - cost)) + '</span>' : '') + '</div></div>'
+    + '</div>'
     + '<div class="rend"><span class="stk ' + st + '">' + fmtQ(q) + '</span><span class="stk-u">' + esc(unitName(p.unit, q)) + '</span></div></button>';
 }
+function folderOf(p) { return String(p.folder || '').trim(); }
 function stockRows() {
-  var q = norm(S.q), L = X.P.filter(function (p) { return !q || norm(p.code + ' ' + p.desc).indexOf(q) >= 0; });
-  if (!L.length) return '<div class="empty"><h3>Aucun résultat</h3><p>Aucun produit ne correspond à « ' + esc(S.q) + ' ».</p></div>';
-  return L.map(prodRow).join('');
+  var q = norm(S.q), base = q ? X.P : X.P.filter(function (p) { return norm(folderOf(p)) === norm(S.folder || ''); });
+  var L = base.filter(function (p) { return !q || norm(p.code + ' ' + p.desc).indexOf(q) >= 0; });
+  if (!L.length) return q
+    ? '<div class="empty"><h3>Aucun résultat</h3><p>Aucun produit ne correspond à « ' + esc(S.q) + ' ».</p></div>'
+    : '<div class="empty"><h3>Dossier vide</h3><p>Ajoute un produit avec le bouton + : il ira dans ce dossier.</p></div>';
+  return '<div class="list">' + L.map(prodRow).join('') + '</div>';
+}
+function folderCard(name, list) {
+  var cap = capitalOf(list, X.ix);
+  return '<button type="button" class="fcard" data-a="folder-open" data-v="' + esc(name) + '">'
+    + '<div class="fi">' + ico('stock', 22) + '</div>'
+    + '<div class="fn">' + esc(name || 'Sans dossier') + '</div>'
+    + '<div class="fm">' + list.length + ' produit' + (list.length > 1 ? 's' : '') + '</div>'
+    + '<div class="fc">Capital <b>' + money(cap) + '</b></div></button>';
+}
+function folderCardsHTML() {
+  var cards = folderNames(S.data).map(function (n) {
+    return folderCard(n, X.P.filter(function (p) { return norm(folderOf(p)) === norm(n); }));
+  });
+  var none = X.P.filter(function (p) { return !folderOf(p); });
+  if (none.length) cards.push(folderCard('', none));
+  var add = '<button type="button" class="btn sec2 block" data-a="folder-new">' + ico('plus', 18) + 'Nouveau dossier</button>';
+  return add + (cards.length ? '<div class="folders">' + cards.join('') + '</div>' : '<div class="sub">Crée un dossier par gamme : LMD, PPF, volant… Puis range tes pièces dedans.</div>');
+}
+function folderHeadHTML(name) {
+  var L = X.P.filter(function (p) { return norm(folderOf(p)) === norm(name || ''); });
+  return '<div class="fhead"><button type="button" class="btn ghost sm" data-a="folder-back">← Dossiers</button>'
+    + '<div class="fht"><b>' + esc(name || 'Sans dossier') + '</b><small>' + L.length + ' produit' + (L.length > 1 ? 's' : '') + ' · capital ' + money(capitalOf(L, X.ix)) + '</small></div>'
+    + (name ? '<button type="button" class="btn ghost sm" data-a="folder-edit" data-v="' + esc(name) + '">Modifier</button>' : '') + '</div>';
+}
+function stockBody() {
+  if (!norm(S.q) && S.folder === null) return folderCardsHTML();
+  return stockRows();
 }
 function viewStock() {
   var h = '<div class="search">' + ico('search', 20) + '<input id="q" type="text" inputmode="search" enterkeyhint="search" placeholder="Chercher un code ou un produit" autocomplete="off" autocapitalize="none" autocorrect="off" value="' + esc(S.q) + '" data-in="q"></div>';
-  if (!X.P.length) return h + emptyBox('stock', 'Stock vide', 'Ajoute tes produits : lumières d’ambiance, PPF, covering, film teinté, diffuseurs…', 'Ajouter un produit', 'prod-new');
-  h += '<div class="stats"><b>' + X.P.length + '</b> produit' + (X.P.length > 1 ? 's' : '') + ' · valeur du stock <b>' + money(stockValue(S.data, X.ix)) + '</b></div>';
-  return h + '<div class="list" id="plist">' + stockRows() + '</div>';
+  if (!X.P.length && !(S.data.dossiers || []).length) return h + emptyBox('stock', 'Stock vide', 'Crée un dossier, puis ajoute tes produits : lumières d’ambiance, PPF, covering, film teinté…', 'Ajouter un produit', 'prod-new')
+    + '<button type="button" class="btn sec2 block" data-a="folder-new">' + ico('plus', 18) + 'Nouveau dossier</button>';
+  if (S.folder !== null && !norm(S.q)) h += folderHeadHTML(S.folder);
+  else h += '<div class="stats"><b>' + X.P.length + '</b> produit' + (X.P.length > 1 ? 's' : '') + ' · valeur du stock <b>' + money(stockValue(S.data, X.ix)) + '</b></div>';
+  return h + '<div id="plist">' + stockBody() + '</div>';
 }
 
 function buyRow(a) {
@@ -1465,12 +1540,6 @@ function retRow(r) {
     + '<div class="rm">' + esc(fmtDate(r.date)) + (r.note ? ' · ' + esc(r.note) : '') + '</div></div>'
     + '<div class="rend"><span class="amt">' + money(r.amt) + '</span></div></button>';
 }
-function avRow(a) {
-  return '<button class="row" data-a="av-edit" data-id="' + esc(a.id) + '"><div class="rmain"><div class="rt clamp2">' + esc(a.client || 'Client') + '</div>'
-    + '<div class="rm">' + esc(fmtDate(a.date)) + (a.who ? ' · reçu par ' + esc(a.who) : '') + (a.note ? ' · ' + esc(a.note) : '') + '</div></div>'
-    + '<div class="rend"><span class="amt">' + money(a.amt) + '</span></div>'
-    + '<span class="rdone" role="checkbox" aria-checked="false" aria-label="Marquer comme livré et soldé" data-a="av-toggle" data-id="' + esc(a.id) + '">' + ico('check', 18) + '</span></button>';
-}
 function viewCaisse() {
   var r = periodRange(S.period), L = S.data.depenses.filter(function (d) { return inRange(d.date, r); }).sort(cmpDesc);
   var tot = 0; L.forEach(function (d) { tot += num(d.amt); });
@@ -1485,12 +1554,6 @@ function viewCaisse() {
     h += '<div class="tiles two">' + order.map(function (k) { return tile('Payé par ' + by[k].who, by[k].amt, true); }).join('') + '</div>';
   }
   h += L.length ? '<div class="list">' + L.map(depRow).join('') + '</div>' : '<div class="sub">Électricité, loyer, eau… Ajoute une charge quand quelqu’un la paye.</div>';
-  var AV = avancesOpen(S.data);
-  h += '<div class="sec">Avances clients</div>';
-  h += '<div class="stats"><b>' + AV.n + '</b> avance' + (AV.n > 1 ? 's' : '') + ' en attente · <b>' + money(AV.total) + '</b> reçus avant livraison (pas encore du bénéfice)</div>';
-  h += '<button type="button" class="btn sec2 block" data-a="av-new">' + ico('plus', 18) + 'Noter une avance client</button>';
-  if (AV.list.length) h += '<div class="list">' + AV.list.map(avRow).join('') + '</div>';
-  else h += '<div class="sub">Quand un client te donne un acompte, note-le ici. Il reste en attente jusqu’à la livraison.</div>';
   var B = retraitsBy(S.data), R = S.data.retraits.slice().sort(cmpDesc);
   h += '<div class="sec">Argent pris (depuis le début)</div>';
   if (B.length) h += '<div class="tiles two">' + B.map(function (o) { return tile(o.who, o.amt, true); }).join('') + '</div>';
@@ -1541,6 +1604,7 @@ function openSaleView(id) {
   if (t.charges.length) h += '<div class="sec">Charges payées</div><div class="card">' + t.charges.map(function (c) {
     return dlRow(esc(c.who || 'Sans nom'), 'payé sur cette vente', '− ' + esc(money(c.amt)));
   }).join('') + '</div>';
+  if (num(v.adv) > 0) h += '<div class="sec">Paiement</div><div class="card">' + dlRow('Avance reçue', '', money(num(v.adv))) + dlRow('Reste à payer', '', money(Math.max(0, t.total - num(v.adv)))) + '</div>';
   if (String(v.note || '').trim()) h += '<div class="sec">Remarques</div><div class="card"><p class="svn">' + esc(v.note) + '</p></div>';
   openSheet({
     title: 'Détails de la vente', body: h,
@@ -1572,11 +1636,12 @@ function stp(n, title, hint) {
 function openSale(id) {
   var v = id ? find('ventes', id) : null;
   var ch = v ? chargesOf(v).map(function (c) { return { who: c.who, amt: fmtIn(c.amt) }; }) : [];
+  var adv0 = v && v.adv ? fmtIn(v.adv) : '';
   if (!ch.length) ch.push({ who: '', amt: '' });
-  SF = v ? { id: v.id, date: v.date || isoDate(), seller: v.seller || '', client: v.client || '', note: v.note || '', charges: ch, by: v.by || '', ts: v.ts || null,
+  SF = v ? { id: v.id, date: v.date || isoDate(), seller: v.seller || '', client: v.client || '', note: v.note || '', adv: adv0, charges: ch, by: v.by || '', ts: v.ts || null,
     lines: (v.lines || []).map(function (l) { var c = JSON.parse(JSON.stringify(l)); c.q = fmtQ(l.q); c.price = fmtIn(l.price); return c; }),
     orig: JSON.parse(JSON.stringify(v.lines || [])) }
-    : { id: null, date: isoDate(), seller: S.who || '', client: '', note: '', charges: ch, by: '', ts: null, lines: [], orig: [] };
+    : { id: null, date: isoDate(), seller: S.who || '', client: '', note: '', adv: '', charges: ch, by: '', ts: null, lines: [], orig: [] };
   openSheet({
     title: v ? 'Modifier la vente' : 'Nouvelle vente', sticky: true,
     body: stp(1, 'Vendeur', 'La personne qui a fait cette vente.')
@@ -1589,6 +1654,7 @@ function openSale(id) {
       + stp(3, 'Charges', 'Ce que tu paies pour cette vente, par exemple un freelancer. Écris le nom de la personne payée et le montant.') + '<div id="sf-chg"></div>'
       + stp(4, 'Remarques', 'Facultatif. Ce que tu veux retenir : voiture, acompte, rappel…')
       + '<div class="f"><textarea id="sf-note" data-in="note" rows="3" maxlength="500" aria-label="Remarques" autocapitalize="sentences" placeholder="Ex. Clio blanche, acompte 500 DH reçu, à livrer jeudi">' + esc(SF.note) + '</textarea></div>'
+      + '<label class="f"><span>Avance déjà reçue du client (facultatif)</span><div class="moneyin"><input id="sf-adv" type="text" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(SF.adv) + '" data-in="sfadv"><i>DH</i></div><small>L’acompte donné avant la livraison. Le reste à payer apparaît dans le récapitulatif. Le bénéfice ne change pas.</small></label>'
       + '<div id="sf-sum"></div>'
       + (SF.id ? '<button class="btn danger block" style="margin-top:20px" data-a="sale-del">Supprimer cette vente</button>' : ''),
     foot: '<button class="btn ghost" data-a="sheet-close">Annuler</button><button class="btn" id="sf-save" data-a="sale-save">Enregistrer</button>'
@@ -1673,7 +1739,7 @@ function sfTotals() {
   var tot = 0, cost = 0, lab = 0;
   SF.lines.forEach(function (l) { var q = num(l.q); tot += q * num(l.price); cost += q * num(l.cost); });
   var ch = sfCharges(); ch.forEach(function (c) { lab += c.amt; });
-  return { tot: r2(tot), cost: r2(cost), lab: r2(lab), ch: ch, profit: r2(tot - cost - lab) };
+  return { tot: r2(tot), cost: r2(cost), lab: r2(lab), ch: ch, adv: r2(num(SF.adv)), profit: r2(tot - cost - lab) };
 }
 function sumHTML() {
   var t = sfTotals();
@@ -1682,6 +1748,7 @@ function sumHTML() {
   return '<div class="sum"><div class="r"><span>Total de la vente</span><b>' + money(t.tot) + '</b></div>'
     + '<div class="r m"><span>Prix d’achat des articles</span><b>− ' + money(t.cost) + '</b></div>'
     + chRows
+    + (t.adv > 0 ? '<div class="r m"><span>Avance déjà reçue</span><b>− ' + money(t.adv) + '</b></div><div class="r"><span>Reste à payer</span><b>' + money(Math.max(0, t.tot - t.adv)) + '</b></div>' : '')
     + '<div class="r t"><span>Bénéfice</span><b class="' + (t.profit < 0 ? 'neg' : 'pos') + '">' + (t.profit > 0 ? '+' : t.profit < 0 ? '−' : '') + money(Math.abs(t.profit)) + '</b></div></div>';
 }
 function refreshSale() {
@@ -1695,7 +1762,7 @@ function refreshSum() {
     var l = SF.lines[+el.getAttribute('data-info')]; if (l) el.innerHTML = lineInfoHTML(l);
   });
 }
-function readSaleInputs() { SF.seller = val('sf-seller'); SF.date = val('sf-date') || isoDate(); SF.note = val('sf-note'); }
+function readSaleInputs() { SF.seller = val('sf-seller'); SF.date = val('sf-date') || isoDate(); SF.note = val('sf-note'); SF.adv = val('sf-adv'); }
 function shortages(lines) {
   var need = {}, out = [], ix = indexData(S.data);
   lines.forEach(function (l) { if (l.k === 'p' && l.pid) need[l.pid] = (need[l.pid] || 0) + num(l.q); });
@@ -1715,6 +1782,8 @@ function saveSale() {
   var noAmt = null;
   SF.charges.forEach(function (c) { if (!noAmt && String(c.who || '').trim() && !(num(c.amt) > 0)) noAmt = String(c.who).trim(); });
   if (noAmt) { toast('Écris combien tu as payé à ' + noAmt + ', ou retire la ligne.'); return Promise.resolve(); }
+  var adv = r2(num(SF.adv)), totNow = 0; SF.lines.forEach(function (l) { totNow += num(l.q) * num(l.price); });
+  if (adv > totNow) { toast('L’avance est plus grande que le total de la vente.'); return Promise.resolve(); }
   var lines = SF.lines.map(function (l) {
     var o = { k: l.k, code: l.code || '', label: String(l.label || '').trim() || 'Article', unit: l.unit || '', q: num(l.q) > 0 ? num(l.q) : 1, price: num(l.price), cost: num(l.cost) };
     if (l.pid) o.pid = l.pid; if (l.sid) o.sid = l.sid; return o;
@@ -1728,6 +1797,7 @@ function saveSale() {
     var chg = sfCharges(), labSum = 0; chg.forEach(function (c) { labSum += c.amt; });
     var doc = { date: SF.date, seller: String(SF.seller || '').trim().slice(0, 60), labour: r2(labSum), charges: chg, lines: lines, by: SF.by || S.who || '', ts: SF.ts || Date.now() };
     var note = String(SF.note || '').trim().slice(0, 500); if (note) doc.note = note;
+    if (adv > 0) doc.adv = adv;
     if (SF.client) doc.client = SF.client;                                                       // anciennes ventes : on garde le nom du client
     var t = saleTotals(doc);
     if (SF.id) S.st.put('ventes', SF.id, doc); else S.st.add('ventes', doc);
@@ -1812,7 +1882,7 @@ function marginHTML() {
 }
 function openProd(id) {
   var p = id ? find('produits', id) : null, ix = indexData(S.data);
-  PF = { id: p ? p.id : null, unit: p ? (p.unit || 'piece') : 'piece', photo: p ? (p.photo || '') : '', fixedCost: (p && ix.last[p.id] != null) ? ix.last[p.id] : null };
+  PF = { id: p ? p.id : null, unit: p ? (p.unit || 'piece') : 'piece', photo: p ? (p.photo || '') : '', folder: p ? folderOf(p) : (S.folder || ''), fixedCost: (p && ix.last[p.id] != null) ? ix.last[p.id] : null };
   var cur = p ? stockOf(p, ix) : '';
   var buyField = PF.fixedCost != null
     ? '<div class="f"><span>Prix d’achat (dernier achat)</span><div style="font:700 24px/1 var(--f-disp);margin-top:2px">' + money(PF.fixedCost) + '</div><small>Il change quand tu enregistres un nouvel achat.</small></div>'
@@ -1823,14 +1893,62 @@ function openProd(id) {
       + '<div class="photo"><div class="thumb" id="pf-thumb"></div><div class="acts"><button class="btn sec2 sm" data-a="photo-pick">' + ico('camera', 18) + 'Photo</button><button class="btn ghost sm" id="pf-clear" data-a="photo-clear">Retirer</button></div></div>'
       + fld('pf-code', 'Code', p ? p.code : '', { cap: 'characters', ph: 'LED206' })
       + fld('pf-desc', 'Description', p ? p.desc : '', { ph: 'Ruban LED 206' })
+      + '<label class="f"><span>Dossier</span><input id="pf-folder" type="text" autocomplete="off" autocapitalize="words" placeholder="Ex. LMD" value="' + esc(PF.folder) + '"></label>' + chipRow(folderNames(S.data).slice(0, 8), 'pf-folder')
+      + fld('pf-link', 'Lien de la vidéo (Instagram)', p ? (p.link || '') : '', { ph: 'https://www.instagram.com/reel/…' })
       + '<div class="f"><span>Unité</span>' + unitSeg(PF.unit, 'unit') + '</div>'
       + '<label class="f"><span>Stock actuel</span><input id="pf-stock" type="text" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(cur === '' ? '' : fmtQ(cur)) + '"><small>Ce que tu as en main. Les achats et ventes enregistrés ensuite le font bouger tout seuls.</small></label>'
       + '<div class="grid2">' + buyField + moneyFld('pf-sell', 'Prix de vente', p ? fmtIn(p.sell) : '', 'pm') + '</div>'
       + '<div class="hint" id="pf-margin"></div>'
-      + (PF.id ? '<button class="btn danger block" style="margin-top:20px" data-a="prod-del">Supprimer ce produit</button>' : ''),
+      + (PF.id ? resultsHTML(p) + '<button class="btn danger block" style="margin-top:20px" data-a="prod-del">Supprimer ce produit</button>' : ''),
     foot: '<button class="btn ghost" data-a="sheet-close">Annuler</button><button class="btn" data-a="prod-save">Enregistrer</button>'
   });
   refreshPhoto(); document.getElementById('pf-margin').innerHTML = marginHTML();
+}
+function resultsHTML(p) {
+  var r = productResults(S.data, p.id), safe = /^https?:\/\//i.test(p.link || '');
+  return '<div class="sec">Résultat de cette pièce</div><div class="card">'
+    + dlRow('Quantité vendue', r.sales ? r.sales + ' vente' + (r.sales > 1 ? 's' : '') : 'pas encore', esc(fmtQ(r.q)))
+    + dlRow('Total des ventes', '', money(r.rev))
+    + dlRow('Marge (avant charges)', '', pv(signed(r.margin)))
+    + '</div>' + (safe ? '<a class="btn sec2 block" style="margin-top:12px" href="' + esc(p.link) + '" target="_blank" rel="noopener">Ouvrir la vidéo</a>' : '');
+}
+/* dossiers : créer, renommer, supprimer */
+var FF = null;
+function openFolder(name) {
+  FF = { old: name || null };
+  openSheet({
+    title: name ? 'Modifier le dossier' : 'Nouveau dossier',
+    body: fld('fd-name', 'Nom du dossier', name || '', { ph: 'Ex. LMD, PPF, Volant', cap: 'words' })
+      + '<div class="hint">Le capital du dossier se calcule tout seul, à partir des pièces rangées dedans.</div>'
+      + (name ? '<button class="btn danger block" style="margin-top:20px" data-a="folder-del">Supprimer le dossier</button><small class="mut">Ses pièces restent dans le stock, sans dossier.</small>' : ''),
+    foot: '<button class="btn ghost" data-a="sheet-close">Annuler</button><button class="btn" data-a="folder-save">Enregistrer</button>'
+  });
+}
+function saveFolder() {
+  var n = val('fd-name').trim(), old = FF.old;
+  if (!n) { toast('Écris le nom du dossier.'); return; }
+  var k = norm(n);
+  if (folderNames(S.data).some(function (f) { return norm(f) === k && f !== old; })) { toast('Ce dossier existe déjà.'); return; }
+  var d = old ? (S.data.dossiers || []).filter(function (x) { return norm(x.name) === norm(old); })[0] : null;
+  if (old) {
+    if (d) S.st.put('dossiers', d.id, { name: n, ts: d.ts || Date.now() }); else S.st.add('dossiers', { name: n, ts: Date.now() });
+    S.data.produits.filter(function (p) { return norm(folderOf(p)) === norm(old); }).forEach(function (p) { S.st.put('produits', p.id, Object.assign({}, p, { folder: n })); });
+    if (S.folder === old) S.folder = n;
+  } else {
+    S.st.add('dossiers', { name: n, ts: Date.now() });
+    S.folder = n;
+  }
+  closeSheet(); toast(old ? 'Dossier modifié' : 'Dossier créé'); render();
+}
+function delFolder() {
+  var old = FF.old, d = (S.data.dossiers || []).filter(function (x) { return norm(x.name) === norm(old); })[0];
+  askConfirm({ title: 'Supprimer le dossier ?', text: 'Ses pièces restent dans le stock, sans dossier.', ok: 'Supprimer', no: 'Annuler' }).then(function (ok) {
+    if (!ok) return;
+    if (d) S.st.del('dossiers', d.id);
+    S.data.produits.filter(function (p) { return norm(folderOf(p)) === norm(old); }).forEach(function (p) { S.st.put('produits', p.id, Object.assign({}, p, { folder: '' })); });
+    if (S.folder === old) S.folder = null;
+    closeSheet(); toast('Dossier supprimé'); render();
+  });
 }
 function refreshPhoto() {
   var t = document.getElementById('pf-thumb'); if (!t) return;
@@ -1868,7 +1986,9 @@ function saveProd() {
   var ix = indexData(S.data), p = PF.id ? find('produits', PF.id) : null, cur = num(val('pf-stock'));
   var base = p ? baseFromCurrent(cur, p, ix) : cur;
   var buy = PF.fixedCost != null && p ? num(p.buy) : num(val('pf-buy'));
-  var doc = { code: code, desc: desc, unit: PF.unit, stock: base, buy: buy, sell: num(val('pf-sell')), photo: PF.photo || '', ts: p ? (p.ts || Date.now()) : Date.now() };
+  var link = val('pf-link').trim().slice(0, 300);
+  var doc = { code: code, desc: desc, unit: PF.unit, stock: base, buy: buy, sell: num(val('pf-sell')), photo: PF.photo || '', folder: resolveFolder(S.data, val('pf-folder')).slice(0, 40), ts: p ? (p.ts || Date.now()) : Date.now() };
+  if (link) doc.link = link;
   var ask = isBigQty(cur, PF.unit) ? askConfirm({ title: 'Quantité inhabituelle', text: fmtQ(cur) + ' ' + unitName(PF.unit, cur) + ' en stock. C’est bien ça ?', ok: 'Oui', no: 'Corriger' }) : Promise.resolve(true);
   return ask.then(function (ok) {
     if (!ok) return;
@@ -1897,6 +2017,8 @@ function openBuy(id) {
       + '<div id="bf-unit" class="f"><span>Unité</span>' + unitSeg(AF.unit, 'bunit') + '</div><div class="hint" id="bf-note"></div>'
       + '<div class="grid2"><label class="f"><span>Quantité</span><input id="bf-q" type="text" inputmode="decimal" autocomplete="off" placeholder="1" value="' + esc(a ? fmtQ(a.q) : '') + '" data-in="btot"></label>'
       + moneyFld('bf-price', 'Prix d’achat unité', a ? fmtIn(a.price) : '', 'btot') + '</div>'
+      + moneyFld('bf-imp', 'Frais d’import (facultatif)', a && a.imp ? fmtIn(a.imp) : '', 'btot', 'pour tout l’achat')
+      + '<div class="hint">Douane, transport… Ces frais s’ajoutent au prix de revient des pièces de cet achat.</div>'
       + fld('bf-sup', 'Fournisseur', a ? (a.supplier || '') : '', { ph: 'Nom du fournisseur' })
       + (sups.length ? '<div class="seg" style="margin-top:8px">' + sups.map(function (s) { return '<button type="button" data-a="sup-chip" data-v="' + esc(s) + '">' + esc(s) + '</button>'; }).join('') + '</div>' : '')
       + '<label class="f"><span>Date</span><input id="bf-date" type="date" value="' + esc(a ? (a.date || isoDate()) : isoDate()) + '"></label>'
@@ -1922,7 +2044,7 @@ function refreshBuy(initial) {
     s.innerHTML = L.map(function (o, i) { return acRowHTML(o, i, qw, 'bf-ac', 'buy-pick', 'buy'); }).join(''); s.hidden = !L.length;
     if (inp) { inp.setAttribute('aria-expanded', L.length ? 'true' : 'false'); inp.removeAttribute('aria-activedescendant'); }
   }
-  var tot = document.getElementById('bf-tot'); if (tot) tot.textContent = money(num(val('bf-q')) * num(val('bf-price')));
+  var tot = document.getElementById('bf-tot'); if (tot) tot.textContent = money(num(val('bf-q')) * num(val('bf-price')) + num(val('bf-imp')));
 }
 function saveBuy() {
   var code = val('bf-code').trim(), desc = val('bf-desc').trim();
@@ -1937,6 +2059,7 @@ function saveBuy() {
     if (p) pid = p.id;
     else pid = S.st.add('produits', { code: code, desc: desc, unit: AF.unit, stock: 0, buy: price, sell: 0, photo: '', ts: Date.now() });
     var doc = { date: val('bf-date') || isoDate(), pid: pid, code: p ? p.code : code, desc: desc || (p && p.desc) || '', q: q, price: price, supplier: val('bf-sup').trim(), by: AF.by || S.who || '', ts: AF.ts || Date.now() };
+    var imp = r2(num(val('bf-imp'))); if (imp > 0) doc.imp = imp;
     if (AF.id) S.st.put('achats', AF.id, doc); else S.st.add('achats', doc);
     closeSheet(); toast(p ? 'Achat enregistré' : 'Achat enregistré · produit ajouté au stock');
   });
@@ -2055,33 +2178,6 @@ function saveRet() {
   closeSheet(); toast(r ? 'Modifié' : 'Noté');
 }
 
-function openAv(id) {
-  var a = id ? find('avances', id) : null;
-  AVF = { id: a ? a.id : null };
-  openSheet({
-    title: a ? 'Modifier l’avance' : 'Avance client',
-    body: '<p class="mut" style="margin-top:6px">Argent reçu d’un client avant la livraison. Il ne compte dans le bénéfice qu’une fois la vente faite.</p>'
-      + fld('av-client', 'Client', a ? a.client : '', { ph: 'Nom du client', cap: 'words' })
-      + '<div class="grid2" style="margin-top:12px">' + moneyFld('av-amt', 'Montant reçu', a ? fmtIn(a.amt) : '') + dateFld('av-date', a ? a.date : isoDate()) + '</div>'
-      + fld('av-who', 'Reçu par', a ? a.who : S.who || '', { ph: 'Ex. Ahmed', cap: 'words' })
-      + chipRow(sellersList(S.data, S.who).slice(0, 6), 'av-who')
-      + '<label class="f"><span>Ce qu’il a commandé</span><textarea id="av-note" rows="2" autocapitalize="sentences" placeholder="Ex. Habillage Clio, film teinté">' + esc(a ? a.note || '' : '') + '</textarea></label>'
-      + '<label class="ck"><input type="checkbox" id="av-done"' + (a && a.done ? ' checked' : '') + '><span>Livré et soldé</span></label>'
-      + (AVF.id ? delBtn('av-del', 'Supprimer cette avance') : ''),
-    foot: '<button class="btn ghost" data-a="sheet-close">Annuler</button><button class="btn" data-a="av-save">Enregistrer</button>'
-  });
-}
-function saveAv() {
-  var client = val('av-client').trim(), amt = num(val('av-amt'));
-  if (!client) { toast('Écris le nom du client.'); return; }
-  if (amt <= 0) { toast('Écris le montant reçu.'); return; }
-  var a = AVF.id ? find('avances', AVF.id) : null;
-  var doc = { date: val('av-date') || isoDate(), client: client, amt: r2(amt), who: val('av-who').trim(), note: val('av-note').trim(),
-    done: !!(document.getElementById('av-done') || {}).checked, ts: a ? (a.ts || Date.now()) : Date.now() };
-  if (a) S.st.put('avances', a.id, doc); else S.st.add('avances', doc);
-  closeSheet(); toast(a ? 'Avance modifiée' : 'Avance notée');
-}
-
 /* ================= réglages, partage, assistant ================= */
 function shareCard() {
   if (S.mode === 'cloud') {
@@ -2104,7 +2200,7 @@ function openSettings() {
     + '<div class="acts"><button class="btn sec2 sm" data-a="exp" data-v="sales">Ventes (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="buys">Achats (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="depenses">Charges (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="stock">Stock (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="backup">Sauvegarde</button><button class="btn ghost sm wide" data-a="restore">Restaurer une sauvegarde</button></div></div>'
     + (S.mode === 'local' ? '<div class="setcard"><h3>Effacer</h3><p>Supprime toutes les données d’essai de ce téléphone.</p><div class="acts"><button class="btn danger sm" data-a="wipe">Tout effacer</button></div></div>' : '')
     + (S.mode !== 'claude' ? '<div class="setcard"><h3>Écran d’accueil</h3><p>iPhone : ouvre l’application dans Safari, touche le bouton Partager, puis « Sur l’écran d’accueil ». Android : menu du navigateur, puis « Ajouter à l’écran d’accueil ».</p></div>' : '')
-    + '<div class="tiny">ZR Carz · version 1.6</div></div>';
+    + '<div class="tiny">ZR Carz · version 1.8</div></div>';
   openSheet({ title: 'Réglages', body: h, foot: '<button class="btn block" data-a="sheet-close">Fermer</button>' });
 }
 function exportData(kind) {
@@ -2248,6 +2344,12 @@ var ACT = {
   'sale-del': function () { delRec('ventes', SF.id, 'Supprimer cette vente ?', 'Le stock des produits vendus est remis à jour.'); },
   'prod-del': function () { delRec('produits', PF.id, 'Supprimer ce produit ?', 'Les ventes et achats déjà enregistrés restent dans l’historique.'); },
   'buy-del': function () { delRec('achats', AF.id, 'Supprimer cet achat ?', 'Le stock est remis à jour.'); },
+  'folder-open': function (el) { S.folder = el.dataset.v; S.q = ''; render(); },
+  'folder-back': function () { S.folder = null; render(); },
+  'folder-new': function () { openFolder(); },
+  'folder-edit': function (el) { openFolder(el.dataset.v); },
+  'folder-save': function () { saveFolder(); },
+  'folder-del': function () { delFolder(); },
   'rdv-new': function () { openRdv(); }, 'rdv-edit': function (el) { openRdv(el.dataset.id); }, 'rdv-save': function () { saveRdv(); },
   'rdv-del': function () { delRec('rdv', RF.id, 'Supprimer ce rendez-vous ?', 'Il disparaîtra de l’agenda.'); },
   'rdv-toggle': function (el) {
@@ -2265,13 +2367,6 @@ var ACT = {
   'dep-del': function () { delRec('depenses', DF.id, 'Supprimer cette charge ?', 'Le bénéfice sera recalculé sans elle.'); },
   'ret-new': function () { openRet(); }, 'ret-edit': function (el) { openRet(el.dataset.id); }, 'ret-save': function () { saveRet(); },
   'ret-del': function () { delRec('retraits', TF.id, 'Supprimer cette somme ?', 'Elle disparaîtra de la liste.'); },
-  'av-new': function () { openAv(); }, 'av-edit': function (el) { openAv(el.dataset.id); }, 'av-save': function () { saveAv(); },
-  'av-del': function () { delRec('avances', AVF.id, 'Supprimer cette avance ?', 'Elle disparaîtra de la liste.'); },
-  'av-toggle': function (el) {
-    var a = find('avances', el.dataset.id); if (!a) return;
-    S.st.put('avances', a.id, Object.assign({}, a, { done: !a.done }));
-    toast(a.done ? 'Avance remise en attente' : 'Avance soldée');
-  },
   'pick-to': function (el) {
     var i = document.getElementById(el.dataset.t); if (!i) return;
     i.value = el.dataset.v;
@@ -2346,7 +2441,8 @@ function delRec(col, id, title, text) {
   });
 }
 var INP = {
-  q: function (t) { S.q = t.value; var l = document.getElementById('plist'); if (l) l.innerHTML = stockRows(); },
+  q: function (t) { S.q = t.value; var l = document.getElementById('plist'); if (l) l.innerHTML = stockBody(); },
+  sfadv: function (t) { SF.adv = t.value; refreshSum(); },
   ac: function () { acSaleRefresh(); },
   seller: function (t) { SF.seller = t.value; refreshSellers(); },
   cname: function (t) { SF.charges[+t.dataset.i].who = t.value; },
@@ -2358,7 +2454,7 @@ var INP = {
   note: function (t) { SF.note = t.value; },
   pm: function () { var m = document.getElementById('pf-margin'); if (m) m.innerHTML = marginHTML(); },
   bcode: function () { refreshBuy(); },
-  btot: function () { var tot = document.getElementById('bf-tot'); if (tot) tot.textContent = money(num(val('bf-q')) * num(val('bf-price'))); },
+  btot: function () { var tot = document.getElementById('bf-tot'); if (tot) tot.textContent = money(num(val('bf-q')) * num(val('bf-price')) + num(val('bf-imp'))); },
   who: function (t) { S.who = t.value.trim(); lsSet('zr.who', S.who); },
   wzin: function (t) { lsSet('zr.wiz.in', t.value); }
 };
