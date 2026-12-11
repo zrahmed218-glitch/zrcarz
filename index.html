@@ -383,7 +383,7 @@ mark{background:var(--hl);color:inherit;border-radius:3px;padding:0 1px}
 @media (max-width:360px){.hero .big{font-size:48px}.hero .big.sm{font-size:39px}.hero .big.xs{font-size:31px}.tiles:not(.two) .tile .num{font-size:22px}.tiles:not(.two) .tile .num.sm{font-size:18px}.tiles:not(.two) .tile .num.xs{font-size:14px}.chip{padding:0 10px}}
 
 /* ---- v1.6 : agenda, caisse, 7 onglets ---- */
-.tabs .in{grid-template-columns:repeat(7,1fr)}
+.tabs .in{grid-template-columns:repeat(6,1fr)}
 .tab{font-size:11px;gap:2px}
 .rtime{flex:none;min-width:50px;font-size:17px;font-weight:700;color:var(--acct);font-variant-numeric:tabular-nums}
 .trow{display:flex;gap:10px;align-items:baseline;width:100%;border:0;background:none;padding:9px 0;color:var(--txt);font:inherit;text-align:left;border-top:1px solid var(--line)}
@@ -456,7 +456,7 @@ mark{background:var(--hl);color:inherit;border-radius:3px;padding:0 1px}
 (function () {
 'use strict';
 /* ================= constantes ================= */
-var COLS = ['produits', 'services', 'ventes', 'achats', 'rdv', 'depenses', 'retraits', 'avances', 'dossiers'];
+var COLS = ['produits', 'services', 'ventes', 'achats', 'rdv', 'depenses', 'retraits', 'avances', 'dossiers', 'fournisseurs', 'capital'];
 var UNITS = [
   { k: 'piece', one: 'pièce', many: 'pièces' },
   { k: 'rouleau', one: 'rouleau', many: 'rouleaux' },
@@ -945,6 +945,78 @@ function readBackup(text) {
   return out;
 }
 
+/* charges payées par une personne : celles sur les ventes ET celles du magasin */
+function payerCharges(D, who) {
+  var k = norm(who), items = [], tot = 0;
+  if (!k) return { items: items, tot: 0 };
+  (D.ventes || []).forEach(function (v) {
+    chargesOf(v).forEach(function (c) {
+      if (norm(c.who) !== k) return;
+      var lab = (v.lines || []).map(function (l) { return l.label; }).filter(Boolean).slice(0, 2).join(', ');
+      items.push({ kind: 'vente', id: v.id, date: v.date || '', label: 'Sur la vente' + (lab ? ' : ' + lab : ''), amt: c.amt });
+      tot += c.amt;
+    });
+  });
+  (D.depenses || []).forEach(function (d) {
+    if (norm(d.who) !== k) return;
+    var a = r2(num(d.amt));
+    if (!(a > 0)) return;
+    items.push({ kind: 'magasin', id: d.id, date: d.date || '', label: d.label || 'Charge du magasin', amt: a });
+    tot += a;
+  });
+  items.sort(cmpDesc);
+  return { items: items, tot: r2(tot) };
+}
+/* vente à crédit : ce que le client doit encore */
+function saleOwed(v) {
+  if (!v || !v.credit || v.settled) return 0;
+  return Math.max(0, r2(saleTotals(v).total - num(v.adv)));
+}
+function creditOwed(D) {
+  var L = (D.ventes || []).filter(function (v) { return saleOwed(v) > 0; }), tot = 0;
+  L.forEach(function (v) { tot += saleOwed(v); });
+  return { list: L, tot: r2(tot) };
+}
+
+/* capital : apport + argent des pièces achetées avec le capital, puis ce qui revient à chaque vente.
+   Seules les pièces marquées « payé avec le capital » rendent leur coût au capital (premier entré, premier sorti).
+   Le bénéfice ne change pas : il reste calculé vente par vente. */
+function capitalLedger(D) {
+  var ev = [], lots = {}, achatsCap = 0, recup = 0, recupBy = {}, apport = 0;
+  (D.achats || []).forEach(function (a) { ev.push({ t: 'a', date: a.date || '', ts: a.ts || 0, a: a }); });
+  (D.ventes || []).forEach(function (v) { ev.push({ t: 'v', date: v.date || '', ts: v.ts || 0, v: v }); });
+  ev.sort(function (x, y) {
+    if (x.date !== y.date) return x.date < y.date ? -1 : 1;
+    if (x.t !== y.t) return x.t === 'a' ? -1 : 1;
+    return (x.ts || 0) - (y.ts || 0);
+  });
+  ev.forEach(function (e) {
+    if (e.t === 'a') {
+      var a = e.a, q = num(a.q);
+      if (!a.cap || !a.pid || !(q > 0)) return;
+      var tot = q * num(a.price) + num(a.imp);
+      achatsCap += tot;
+      (lots[a.pid] = lots[a.pid] || []).push({ q: q, u: tot / q });
+      return;
+    }
+    var rec = 0;
+    (e.v.lines || []).forEach(function (l) {
+      if (l.k !== 'p' || !l.pid) return;
+      var need = num(l.q), L = lots[l.pid] || [];
+      while (need > 0 && L.length) {
+        var lot = L[0], take = Math.min(need, lot.q);
+        rec += take * lot.u; need -= take; lot.q -= take;
+        if (lot.q <= 1e-9) L.shift();
+      }
+    });
+    rec = r2(rec);
+    if (rec > 0) { recupBy[e.v.id] = rec; recup += rec; }
+  });
+  (D.capital || []).forEach(function (c) { apport += num(c.amt); });
+  achatsCap = r2(achatsCap); recup = r2(recup);
+  return { apport: r2(apport), achats: achatsCap, recup: recup, dispo: r2(apport - achatsCap + recup), recupBy: recupBy };
+}
+
 /* ================= stockage : 3 moteurs, une même interface =================
    sub(col, cb)  -> abonnement, cb(docs, {fromCache, pending}) ; renvoie la fonction pour se désabonner
    add(col, obj) -> id (créé tout de suite, écriture en arrière-plan)
@@ -996,7 +1068,7 @@ function makeLocalStore(LSX, hooks) {
 
 /* --- 2. Claude : version test dans un lien Claude (capacité db) --- */
 function makeClaudeStore(db, hooks) {
-  var names = { produits: 'z_produits', services: 'z_services', ventes: 'z_ventes', achats: 'z_achats', rdv: 'z_rdv', depenses: 'z_depenses', retraits: 'z_retraits', avances: 'z_avances' };
+  var names = { produits: 'z_produits', services: 'z_services', ventes: 'z_ventes', achats: 'z_achats', rdv: 'z_rdv', depenses: 'z_depenses', retraits: 'z_retraits', avances: 'z_avances', dossiers: 'z_dossiers', fournisseurs: 'z_fournisseurs', capital: 'z_capital' };
   var chain = {};
   function herr(e) { if (hooks && hooks.err) hooks.err(e); }
   function ser(key, fn) {
@@ -1232,8 +1304,8 @@ function syncState() {
   if (navigator.onLine === false) return ['off', 'Hors ligne'];
   return ['wait', 'Connexion…'];
 }
-var TABS = [['home', 'Accueil', 'home'], ['sales', 'Ventes', 'sales'], ['stock', 'Stock', 'stock'], ['buys', 'Achats', 'buys'], ['svc', 'Services', 'svc'], ['agenda', 'Agenda', 'agenda'], ['caisse', 'Caisse', 'caisse']];
-var FABL = { home: 'Vente', sales: 'Vente', stock: 'Produit', buys: 'Achat', svc: 'Service', agenda: 'RDV', caisse: 'Charge' };
+var TABS = [['home', 'Accueil', 'home'], ['sales', 'Ventes', 'sales'], ['stock', 'Stock', 'stock'], ['svc', 'Services', 'svc'], ['agenda', 'Agenda', 'agenda'], ['caisse', 'Caisse', 'caisse']];
+var FABL = { home: 'Vente', sales: 'Vente', stock: 'Produit', svc: 'Service', agenda: 'RDV', caisse: 'Charge' };
 function updateChrome() {
   var t = document.getElementById('tabs');
   if (t && !t.firstChild) {
@@ -1362,8 +1434,11 @@ function viewHome() {
         return '<button class="row" data-a="seller-sales" data-v="' + esc(o.who) + '"><div class="rmain"><div class="rt">' + esc(o.who || 'Sans vendeur') + '</div><div class="rm">' + o.n + (o.n > 1 ? ' ventes' : ' vente') + ' · bénéfice ' + pv(signed(o.profit)) + (o.dep ? ' · charges du magasin payées ' + money(o.dep) : '') + '</div></div><div class="rend"><span class="amt">' + money(o.total) + '</span></div></button>';
       }).join('') + '</div>';
     }
-    if (B.paid.length) {
-      h += '<div class="sec">Charges payées</div><div class="list" id="paid">' + B.paid.map(function (o) {
+    var CR = creditOwed(S.data);
+    if (CR.tot > 0) h += '<div class="sec">Crédits clients</div><div class="list" id="credits"><button class="row" data-a="credit-list"><div class="rmain"><div class="rt">À encaisser</div><div class="rm">' + CR.list.length + (CR.list.length > 1 ? ' ventes à crédit' : ' vente à crédit') + ' · ce que les clients doivent encore</div></div><div class="rend"><span class="amt">' + money(CR.tot) + '</span></div></button></div>';
+    var PR = paidRowsHome(B);
+    if (PR.length) {
+      h += '<div class="sec">Charges payées</div><div class="list" id="paid">' + PR.map(function (o) {
         return '<button class="row" data-a="paid-sales" data-v="' + esc(o.who) + '"><div class="rmain"><div class="rt">' + esc(o.who || 'Sans nom') + '</div><div class="rm">' + o.n + (o.n > 1 ? ' paiements' : ' paiement') + '</div></div><div class="rend"><span class="amt">' + money(o.amt) + '</span></div></button>';
       }).join('') + '</div>';
     }
@@ -1442,7 +1517,7 @@ function folderCard(name, list) {
     + '<div class="fi">' + ico('stock', 22) + '</div>'
     + '<div class="fn">' + esc(name || 'Sans dossier') + '</div>'
     + '<div class="fm">' + list.length + ' produit' + (list.length > 1 ? 's' : '') + '</div>'
-    + '<div class="fc">Capital <b>' + money(cap) + '</b></div></button>';
+    + '<div class="fc">Valeur en stock <b>' + money(cap) + '</b></div></button>';
 }
 function folderCardsHTML() {
   var cards = folderNames(S.data).map(function (n) {
@@ -1456,7 +1531,7 @@ function folderCardsHTML() {
 function folderHeadHTML(name) {
   var L = X.P.filter(function (p) { return norm(folderOf(p)) === norm(name || ''); });
   return '<div class="fhead"><button type="button" class="btn ghost sm" data-a="folder-back">← Dossiers</button>'
-    + '<div class="fht"><b>' + esc(name || 'Sans dossier') + '</b><small>' + L.length + ' produit' + (L.length > 1 ? 's' : '') + ' · capital ' + money(capitalOf(L, X.ix)) + '</small></div>'
+    + '<div class="fht"><b>' + esc(name || 'Sans dossier') + '</b><small>' + L.length + ' produit' + (L.length > 1 ? 's' : '') + ' · valeur en stock ' + money(capitalOf(L, X.ix)) + '</small></div>'
     + (name ? '<button type="button" class="btn ghost sm" data-a="folder-edit" data-v="' + esc(name) + '">Modifier</button>' : '') + '</div>';
 }
 function stockBody() {
@@ -1465,22 +1540,111 @@ function stockBody() {
 }
 function viewStock() {
   var h = '<div class="search">' + ico('search', 20) + '<input id="q" type="text" inputmode="search" enterkeyhint="search" placeholder="Chercher un code ou un produit" autocomplete="off" autocapitalize="none" autocorrect="off" value="' + esc(S.q) + '" data-in="q"></div>';
+  var nsup = (S.data.fournisseurs || []).length;
+  h += '<div class="acts stkbar"><button class="btn sec2 sm" data-a="buy-new">' + ico('plus', 16) + 'Achat</button><button class="btn sec2 sm" data-a="sup-list">Fournisseurs' + (nsup ? ' (' + nsup + ')' : '') + '</button></div>';
   if (!X.P.length && !(S.data.dossiers || []).length) return h + emptyBox('stock', 'Stock vide', 'Crée un dossier, puis ajoute tes produits : lumières d’ambiance, PPF, covering, film teinté…', 'Ajouter un produit', 'prod-new')
     + '<button type="button" class="btn sec2 block" data-a="folder-new">' + ico('plus', 18) + 'Nouveau dossier</button>';
   if (S.folder !== null && !norm(S.q)) h += folderHeadHTML(S.folder);
-  else h += '<div class="stats"><b>' + X.P.length + '</b> produit' + (X.P.length > 1 ? 's' : '') + ' · valeur du stock <b>' + money(stockValue(S.data, X.ix)) + '</b></div>';
+  else h += '<div class="stats"><b>' + X.P.length + '</b> produit' + (X.P.length > 1 ? 's' : '') + ' · capital disponible <b>' + money(capitalLedger(S.data).dispo) + '</b> · valeur du stock <b>' + money(stockValue(S.data, X.ix)) + '</b></div>';
   return h + '<div id="plist">' + stockBody() + '</div>';
 }
 
+/* ---- charges d’une personne ---- */
+function openPayer(who) {
+  var P = payerCharges(S.data, who), name = who || 'Sans nom';
+  var body = '<p class="mut" style="margin-top:6px">Toutes les charges payées par ' + esc(name) + ', sur les ventes et au magasin.</p>';
+  if (!P.items.length) body += '<div class="empty"><h3>Aucune charge</h3><p>' + esc(name) + ' n’a encore rien payé.</p></div>';
+  else body += '<div class="stats"><b>' + P.items.length + '</b> charge' + (P.items.length > 1 ? 's' : '') + ' · <b>' + money(P.tot) + '</b> payés par ' + esc(name) + '</div><div class="list">'
+    + P.items.map(function (c) {
+      return '<button class="row" data-a="' + (c.kind === 'vente' ? 'sale-view' : 'dep-edit') + '" data-id="' + esc(c.id) + '"><div class="rmain"><div class="rt">' + esc(c.label) + '</div><div class="rm">' + esc(dayLabel(c.date)) + (c.kind === 'magasin' ? ' · charge du magasin' : '') + '</div></div><div class="rend"><span class="amt">− ' + money(c.amt) + '</span></div></button>';
+    }).join('') + '</div>';
+  openSheet({ title: 'Charges de ' + name, body: body, foot: '<button class="btn ghost block" data-a="sheet-close">Fermer</button>' });
+}
+
+/* ---- apport de capital ---- */
+var CP = { id: null };
+function openCap(id) {
+  var c = id ? find('capital', id) : null;
+  CP = { id: c ? c.id : null };
+  openSheet({
+    title: c ? 'Modifier l’apport' : 'Ajouter du capital',
+    body: '<p class="mut" style="margin-top:6px">L’argent que tu mets dans le commerce pour acheter du stock.</p>'
+      + '<div class="grid2" style="margin-top:12px">' + moneyFld('cp-amt', 'Montant', c ? fmtIn(c.amt) : '') + dateFld('cp-date', c ? c.date : isoDate()) + '</div>'
+      + fld('cp-note', 'Pour quoi ?', c ? c.note : '', { ph: 'Ex. Capital de départ' })
+      + (CP.id ? delBtn('cap-del', 'Supprimer cet apport') : ''),
+    foot: '<button class="btn ghost" data-a="sheet-close">Annuler</button><button class="btn" data-a="cap-save">Enregistrer</button>'
+  });
+}
+function saveCap() {
+  var amt = num(val('cp-amt'));
+  if (!(amt > 0)) { toast('Écris le montant ajouté.'); return; }
+  var c = CP.id ? find('capital', CP.id) : null;
+  var doc = { date: val('cp-date') || isoDate(), amt: r2(amt), note: val('cp-note').trim().slice(0, 60), ts: c ? (c.ts || Date.now()) : Date.now() };
+  if (c) S.st.put('capital', c.id, doc); else S.st.add('capital', doc);
+  closeSheet(); toast(c ? 'Apport modifié' : 'Capital ajouté');
+}
+
+/* ---- fournisseurs ---- */
+var SP = { id: null };
+function openSupList() {
+  var L = (S.data.fournisseurs || []).slice().sort(function (a, b) { return norm(a.name) < norm(b.name) ? -1 : 1; });
+  var body = '<button type="button" class="btn sec2 block" data-a="sup-new">' + ico('plus', 18) + 'Nouveau fournisseur</button>';
+  if (!L.length) body += '<div class="sub">Note ici tes fournisseurs : ce qu’ils vendent, leur numéro, leur ville et leur adresse.</div>';
+  else body += '<div class="list" style="margin-top:12px">' + L.map(function (f) {
+    return '<button class="row" data-a="sup-edit" data-id="' + esc(f.id) + '"><div class="rmain"><div class="rt">' + esc(f.name) + '</div>'
+      + (f.sells ? '<div class="rs">' + esc(f.sells) + '</div>' : '') + '<div class="rm">' + esc([f.city, f.phone].filter(Boolean).join(' · ')) + '</div></div></button>';
+  }).join('') + '</div>';
+  openSheet({ title: 'Fournisseurs', body: body, foot: '<button class="btn ghost block" data-a="sheet-close">Fermer</button>' });
+}
+function openSup(id) {
+  var f = id ? find('fournisseurs', id) : null;
+  SP = { id: f ? f.id : null };
+  openSheet({
+    title: f ? 'Modifier le fournisseur' : 'Nouveau fournisseur',
+    body: fld('sp-name', 'Nom', f ? f.name : '', { ph: 'Ex. Ahmed Mécanique', cap: 'words' })
+      + fld('sp-sells', 'Ce qu’il vend', f ? f.sells : '', { ph: 'Ex. LED, PPF, covering' })
+      + fld('sp-phone', 'Numéro', f ? f.phone : '', { ph: '06 00 00 00 00', attrs: 'inputmode="tel"' })
+      + fld('sp-city', 'Ville', f ? f.city : '', { ph: 'Ex. Casablanca' })
+      + fld('sp-addr', 'Adresse', f ? f.addr : '', { ph: 'Rue, quartier' })
+      + '<label class="f"><span>Remarques</span><textarea id="sp-note" rows="2" placeholder="Facultatif">' + esc(f ? f.note || '' : '') + '</textarea></label>'
+      + (SP.id ? delBtn('sup-del', 'Supprimer ce fournisseur') : ''),
+    foot: '<button class="btn ghost" data-a="sheet-close">Annuler</button><button class="btn" data-a="sup-save">Enregistrer</button>'
+  });
+}
+function saveSup() {
+  var name = val('sp-name').trim();
+  if (!name) { toast('Écris le nom du fournisseur.'); return; }
+  var f = SP.id ? find('fournisseurs', SP.id) : null;
+  var doc = { name: name.slice(0, 60), sells: val('sp-sells').trim().slice(0, 120), phone: val('sp-phone').trim().slice(0, 30), city: val('sp-city').trim().slice(0, 40), addr: val('sp-addr').trim().slice(0, 160), note: val('sp-note').trim().slice(0, 300), ts: f ? (f.ts || Date.now()) : Date.now() };
+  if (f) S.st.put('fournisseurs', f.id, doc); else S.st.add('fournisseurs', doc);
+  closeSheet(); closeSheet(); openSupList(); toast(f ? 'Fournisseur modifié' : 'Fournisseur ajouté');
+}
+function delSup() {
+  askConfirm({ title: 'Supprimer ce fournisseur ?', text: 'Les achats déjà notés gardent leur nom de fournisseur.', ok: 'Supprimer', no: 'Annuler' }).then(function (ok) {
+    if (!ok) return;
+    S.st.del('fournisseurs', SP.id); closeSheet(); closeSheet(); openSupList(); toast('Fournisseur supprimé');
+  });
+}
 function buyRow(a) {
   return '<button class="row" data-a="buy-edit" data-id="' + esc(a.id) + '"><div class="rmain"><div class="rt"><span class="code">' + esc(a.code) + '</span></div>'
     + (a.desc ? '<div class="rs">' + esc(a.desc) + '</div>' : '')
     + '<div class="rm">' + fmtQ(a.q) + ' × ' + fmt(a.price) + ' DH' + (a.supplier ? ' · ' + esc(a.supplier) : '') + (a.by ? ' · ' + esc(a.by) : '') + '</div></div>'
     + '<div class="rend"><span class="amt">' + money(num(a.q) * num(a.price)) + '</span></div></button>';
 }
+/* charges payées par personne : ventes + magasin, même total que sa fiche */
+function paidRowsHome(B) {
+  var seen = {}, out = [];
+  B.paid.forEach(function (o) { var k = norm(o.who) || '_'; seen[k] = 1; var P = payerCharges(S.data, o.who); if (P.tot > 0) out.push({ who: o.who, n: P.items.length, amt: P.tot }); });
+  (S.data.depenses || []).forEach(function (d) { var k = norm(d.who); if (!k || seen[k]) return; seen[k] = 1; var P = payerCharges(S.data, d.who); if (P.tot > 0) out.push({ who: String(d.who).trim(), n: P.items.length, amt: P.tot }); });
+  return out;
+}
+function supBarHTML() {
+  var n = (S.data.fournisseurs || []).length;
+  return '<button type="button" class="btn sec2 block" data-a="sup-list">' + ico('stock', 18) + 'Fournisseurs' + (n ? ' (' + n + ')' : '') + '</button>';
+}
 function viewBuys() {
   var r = periodRange(S.period), A = X.A.filter(function (a) { return inRange(a.date, r); });
-  var h = chipsHTML();
+  var h = chipsHTML() + supBarHTML();
   if (!A.length) return h + emptyBox('buys', 'Aucun achat', S.data.achats.length ? 'Rien sur cette période. Essaie « Tout ».' : 'Note ce que tu achètes à tes fournisseurs : le stock et le prix d’achat se mettent à jour.', 'Nouvel achat', 'buy-new');
   var tot = 0; A.forEach(function (a) { tot += num(a.q) * num(a.price); });
   h += '<div class="stats"><b>' + A.length + '</b> achat' + (A.length > 1 ? 's' : '') + ' · <b>' + money(tot) + '</b> dépensés</div><div class="list">';
@@ -1540,10 +1704,20 @@ function retRow(r) {
     + '<div class="rm">' + esc(fmtDate(r.date)) + (r.note ? ' · ' + esc(r.note) : '') + '</div></div>'
     + '<div class="rend"><span class="amt">' + money(r.amt) + '</span></div></button>';
 }
+function capitalBlockHTML() {
+  var K = capitalLedger(S.data), L = (S.data.capital || []).slice().sort(cmpDesc);
+  var h = '<div class="sec">Capital</div><div class="tiles two">' + tile('Capital disponible', K.dispo, true) + tile('Apport de départ', K.apport, true) + '</div>'
+    + '<div class="tiles two">' + tile('Acheté avec le capital', K.achats, true) + tile('Revenu dans le capital', K.recup, true) + '</div>'
+    + '<button type="button" class="btn sec2 block" data-a="cap-new">' + ico('plus', 18) + 'Ajouter du capital</button>';
+  if (L.length) h += '<div class="list">' + L.map(function (c) {
+    return '<button class="row" data-a="cap-edit" data-id="' + esc(c.id) + '"><div class="rmain"><div class="rt">' + esc(c.note || 'Apport') + '</div><div class="rm">' + esc(dayLabel(c.date)) + '</div></div><div class="rend"><span class="amt">' + money(num(c.amt)) + '</span></div></button>';
+  }).join('') + '</div>';
+  return h;
+}
 function viewCaisse() {
   var r = periodRange(S.period), L = S.data.depenses.filter(function (d) { return inRange(d.date, r); }).sort(cmpDesc);
   var tot = 0; L.forEach(function (d) { tot += num(d.amt); });
-  var h = chipsHTML();
+  var h = chipsHTML() + capitalBlockHTML();
   h += '<div class="sec">Charges du magasin</div>';
   h += '<div class="stats"><b>' + L.length + '</b> charge' + (L.length > 1 ? 's' : '') + ' · <b>' + money(tot) + '</b> · diminue le bénéfice</div>';
   h += '<button type="button" class="btn sec2 block" data-a="dep-new">' + ico('plus', 18) + 'Ajouter une charge</button>';
@@ -1601,14 +1775,17 @@ function openSaleView(id) {
     + eqRow('Prix d’achat des articles', '', '− ' + money(t.cost))
     + eqRow('Charges payées', '', '− ' + money(t.labour)) + '</div>'
     + '<div class="eqn">Bénéfice = ventes − prix d’achat − charges</div>';
+  var rc = capitalLedger(S.data).recupBy[v.id] || 0;
+  if (rc > 0) h += '<div class="sec">Retour au capital</div><div class="card">' + dlRow('Revenu dans le capital', 'coût des pièces payées avec le capital', money(rc)) + '</div>';
   if (t.charges.length) h += '<div class="sec">Charges payées</div><div class="card">' + t.charges.map(function (c) {
     return dlRow(esc(c.who || 'Sans nom'), 'payé sur cette vente', '− ' + esc(money(c.amt)));
   }).join('') + '</div>';
+  if (v.credit) h += '<div class="sec">Crédit</div><div class="card">' + dlRow('Client', '', esc(v.client || '—')) + dlRow('Reste à encaisser', '', v.settled ? 'Encaissé' : money(saleOwed(v))) + '</div>';
   if (num(v.adv) > 0) h += '<div class="sec">Paiement</div><div class="card">' + dlRow('Avance reçue', '', money(num(v.adv))) + dlRow('Reste à payer', '', money(Math.max(0, t.total - num(v.adv)))) + '</div>';
   if (String(v.note || '').trim()) h += '<div class="sec">Remarques</div><div class="card"><p class="svn">' + esc(v.note) + '</p></div>';
   openSheet({
     title: 'Détails de la vente', body: h,
-    foot: '<button class="btn ghost" data-a="sheet-close">Fermer</button><button class="btn" data-a="sale-edit-from" data-id="' + esc(v.id) + '">Modifier</button>'
+    foot: '<button class="btn ghost" data-a="sheet-close">Fermer</button>' + (saleOwed(v) > 0 ? '<button class="btn sec2" data-a="sale-settle" data-id="' + esc(v.id) + '">Encaissé</button>' : '') + '<button class="btn" data-a="sale-edit-from" data-id="' + esc(v.id) + '">Modifier</button>'
   });
 }
 
@@ -1638,10 +1815,10 @@ function openSale(id) {
   var ch = v ? chargesOf(v).map(function (c) { return { who: c.who, amt: fmtIn(c.amt) }; }) : [];
   var adv0 = v && v.adv ? fmtIn(v.adv) : '';
   if (!ch.length) ch.push({ who: '', amt: '' });
-  SF = v ? { id: v.id, date: v.date || isoDate(), seller: v.seller || '', client: v.client || '', note: v.note || '', adv: adv0, charges: ch, by: v.by || '', ts: v.ts || null,
+  SF = v ? { id: v.id, date: v.date || isoDate(), seller: v.seller || '', client: v.client || '', note: v.note || '', adv: adv0, credit: !!(v && v.credit), settled: !!(v && v.settled), charges: ch, by: v.by || '', ts: v.ts || null,
     lines: (v.lines || []).map(function (l) { var c = JSON.parse(JSON.stringify(l)); c.q = fmtQ(l.q); c.price = fmtIn(l.price); return c; }),
     orig: JSON.parse(JSON.stringify(v.lines || [])) }
-    : { id: null, date: isoDate(), seller: S.who || '', client: '', note: '', adv: '', charges: ch, by: '', ts: null, lines: [], orig: [] };
+    : { id: null, date: isoDate(), seller: S.who || '', client: '', note: '', adv: '', credit: false, settled: false, charges: ch, by: '', ts: null, lines: [], orig: [] };
   openSheet({
     title: v ? 'Modifier la vente' : 'Nouvelle vente', sticky: true,
     body: stp(1, 'Vendeur', 'La personne qui a fait cette vente.')
@@ -1655,6 +1832,8 @@ function openSale(id) {
       + stp(4, 'Remarques', 'Facultatif. Ce que tu veux retenir : voiture, acompte, rappel…')
       + '<div class="f"><textarea id="sf-note" data-in="note" rows="3" maxlength="500" aria-label="Remarques" autocapitalize="sentences" placeholder="Ex. Clio blanche, acompte 500 DH reçu, à livrer jeudi">' + esc(SF.note) + '</textarea></div>'
       + '<label class="f"><span>Avance déjà reçue du client (facultatif)</span><div class="moneyin"><input id="sf-adv" type="text" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(SF.adv) + '" data-in="sfadv"><i>DH</i></div><small>L’acompte donné avant la livraison. Le reste à payer apparaît dans le récapitulatif. Le bénéfice ne change pas.</small></label>'
+      + (SF.credit ? clientFieldHTML() : '')
+      + '<div class="f"><button type="button" class="nchip' + (SF.credit ? ' on' : '') + '" data-a="sale-credit">À crédit : le client paiera plus tard</button></div>'
       + '<div id="sf-sum"></div>'
       + (SF.id ? '<button class="btn danger block" style="margin-top:20px" data-a="sale-del">Supprimer cette vente</button>' : ''),
     foot: '<button class="btn ghost" data-a="sheet-close">Annuler</button><button class="btn" id="sf-save" data-a="sale-save">Enregistrer</button>'
@@ -1749,6 +1928,7 @@ function sumHTML() {
     + '<div class="r m"><span>Prix d’achat des articles</span><b>− ' + money(t.cost) + '</b></div>'
     + chRows
     + (t.adv > 0 ? '<div class="r m"><span>Avance déjà reçue</span><b>− ' + money(t.adv) + '</b></div><div class="r"><span>Reste à payer</span><b>' + money(Math.max(0, t.tot - t.adv)) + '</b></div>' : '')
+    + (SF.credit ? '<div class="r"><span>À encaisser plus tard</span><b>' + money(Math.max(0, t.tot - t.adv)) + '</b></div>' : '')
     + '<div class="r t"><span>Bénéfice</span><b class="' + (t.profit < 0 ? 'neg' : 'pos') + '">' + (t.profit > 0 ? '+' : t.profit < 0 ? '−' : '') + money(Math.abs(t.profit)) + '</b></div></div>';
 }
 function refreshSale() {
@@ -1762,7 +1942,15 @@ function refreshSum() {
     var l = SF.lines[+el.getAttribute('data-info')]; if (l) el.innerHTML = lineInfoHTML(l);
   });
 }
-function readSaleInputs() { SF.seller = val('sf-seller'); SF.date = val('sf-date') || isoDate(); SF.note = val('sf-note'); SF.adv = val('sf-adv'); }
+function clientFieldHTML() {
+  return '<label class="f" id="sf-clw"><span>Nom du client qui paiera plus tard</span><input id="sf-client" type="text" autocapitalize="words" autocomplete="off" placeholder="Ex. Youssef" value="' + esc(SF.client || '') + '"></label>';
+}
+function toggleClientField() {
+  var old = document.getElementById('sf-clw'), at = document.getElementById('sf-sum');
+  if (SF.credit && !old && at) at.insertAdjacentHTML('beforebegin', clientFieldHTML());
+  if (!SF.credit && old) old.parentNode.removeChild(old);
+}
+function readSaleInputs() { SF.seller = val('sf-seller'); SF.date = val('sf-date') || isoDate(); SF.note = val('sf-note'); SF.adv = val('sf-adv'); var cl = document.getElementById('sf-client'); if (cl) SF.client = cl.value; }
 function shortages(lines) {
   var need = {}, out = [], ix = indexData(S.data);
   lines.forEach(function (l) { if (l.k === 'p' && l.pid) need[l.pid] = (need[l.pid] || 0) + num(l.q); });
@@ -1784,6 +1972,7 @@ function saveSale() {
   if (noAmt) { toast('Écris combien tu as payé à ' + noAmt + ', ou retire la ligne.'); return Promise.resolve(); }
   var adv = r2(num(SF.adv)), totNow = 0; SF.lines.forEach(function (l) { totNow += num(l.q) * num(l.price); });
   if (adv > totNow) { toast('L’avance est plus grande que le total de la vente.'); return Promise.resolve(); }
+  if (SF.credit && !String(SF.client || '').trim()) { toast('Écris le nom du client qui paiera plus tard.'); return Promise.resolve(); }
   var lines = SF.lines.map(function (l) {
     var o = { k: l.k, code: l.code || '', label: String(l.label || '').trim() || 'Article', unit: l.unit || '', q: num(l.q) > 0 ? num(l.q) : 1, price: num(l.price), cost: num(l.cost) };
     if (l.pid) o.pid = l.pid; if (l.sid) o.sid = l.sid; return o;
@@ -1798,6 +1987,7 @@ function saveSale() {
     var doc = { date: SF.date, seller: String(SF.seller || '').trim().slice(0, 60), labour: r2(labSum), charges: chg, lines: lines, by: SF.by || S.who || '', ts: SF.ts || Date.now() };
     var note = String(SF.note || '').trim().slice(0, 500); if (note) doc.note = note;
     if (adv > 0) doc.adv = adv;
+    if (SF.credit) { doc.credit = true; if (SF.settled) doc.settled = true; }
     if (SF.client) doc.client = SF.client;                                                       // anciennes ventes : on garde le nom du client
     var t = saleTotals(doc);
     if (SF.id) S.st.put('ventes', SF.id, doc); else S.st.add('ventes', doc);
@@ -2007,8 +2197,9 @@ function matchProduct(code, pid) {
 }
 function openBuy(id) {
   var a = id ? find('achats', id) : null, pr = a && a.pid ? find('produits', a.pid) : null;
-  AF = { id: a ? a.id : null, pid: a ? (a.pid || null) : null, unit: pr ? (pr.unit || 'piece') : 'piece', by: a ? (a.by || '') : '', ts: a ? (a.ts || null) : null };
+  AF = { id: a ? a.id : null, pid: a ? (a.pid || null) : null, unit: pr ? (pr.unit || 'piece') : 'piece', by: a ? (a.by || '') : '', ts: a ? (a.ts || null) : null, cap: a ? !!a.cap : true };
   var sups = [], seen = {};
+  (S.data.fournisseurs || []).forEach(function (f) { var s = String(f.name || '').trim(); if (s && !seen[norm(s)] && sups.length < 6) { seen[norm(s)] = 1; sups.push(s); } });
   ctx().A.forEach(function (o) { var s = (o.supplier || '').trim(); if (s && !seen[norm(s)] && sups.length < 4) { seen[norm(s)] = 1; sups.push(s); } });
   openSheet({
     title: a ? 'Modifier l’achat' : 'Nouvel achat',
@@ -2019,6 +2210,7 @@ function openBuy(id) {
       + moneyFld('bf-price', 'Prix d’achat unité', a ? fmtIn(a.price) : '', 'btot') + '</div>'
       + moneyFld('bf-imp', 'Frais d’import (facultatif)', a && a.imp ? fmtIn(a.imp) : '', 'btot', 'pour tout l’achat')
       + '<div class="hint">Douane, transport… Ces frais s’ajoutent au prix de revient des pièces de cet achat.</div>'
+      + '<div class="f"><button type="button" class="nchip' + (AF.cap ? ' on' : '') + '" data-a="buy-cap">Payé avec le capital</button><small class="hint">Les pièces payées avec le capital lui reviennent quand tu les vends.</small></div>'
       + fld('bf-sup', 'Fournisseur', a ? (a.supplier || '') : '', { ph: 'Nom du fournisseur' })
       + (sups.length ? '<div class="seg" style="margin-top:8px">' + sups.map(function (s) { return '<button type="button" data-a="sup-chip" data-v="' + esc(s) + '">' + esc(s) + '</button>'; }).join('') + '</div>' : '')
       + '<label class="f"><span>Date</span><input id="bf-date" type="date" value="' + esc(a ? (a.date || isoDate()) : isoDate()) + '"></label>'
@@ -2060,6 +2252,7 @@ function saveBuy() {
     else pid = S.st.add('produits', { code: code, desc: desc, unit: AF.unit, stock: 0, buy: price, sell: 0, photo: '', ts: Date.now() });
     var doc = { date: val('bf-date') || isoDate(), pid: pid, code: p ? p.code : code, desc: desc || (p && p.desc) || '', q: q, price: price, supplier: val('bf-sup').trim(), by: AF.by || S.who || '', ts: AF.ts || Date.now() };
     var imp = r2(num(val('bf-imp'))); if (imp > 0) doc.imp = imp;
+    if (AF.cap) doc.cap = true;
     if (AF.id) S.st.put('achats', AF.id, doc); else S.st.add('achats', doc);
     closeSheet(); toast(p ? 'Achat enregistré' : 'Achat enregistré · produit ajouté au stock');
   });
@@ -2200,7 +2393,7 @@ function openSettings() {
     + '<div class="acts"><button class="btn sec2 sm" data-a="exp" data-v="sales">Ventes (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="buys">Achats (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="depenses">Charges (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="stock">Stock (CSV)</button><button class="btn sec2 sm" data-a="exp" data-v="backup">Sauvegarde</button><button class="btn ghost sm wide" data-a="restore">Restaurer une sauvegarde</button></div></div>'
     + (S.mode === 'local' ? '<div class="setcard"><h3>Effacer</h3><p>Supprime toutes les données d’essai de ce téléphone.</p><div class="acts"><button class="btn danger sm" data-a="wipe">Tout effacer</button></div></div>' : '')
     + (S.mode !== 'claude' ? '<div class="setcard"><h3>Écran d’accueil</h3><p>iPhone : ouvre l’application dans Safari, touche le bouton Partager, puis « Sur l’écran d’accueil ». Android : menu du navigateur, puis « Ajouter à l’écran d’accueil ».</p></div>' : '')
-    + '<div class="tiny">ZR Carz · version 1.8</div></div>';
+    + '<div class="tiny">ZR Carz · version 1.9</div></div>';
   openSheet({ title: 'Réglages', body: h, foot: '<button class="btn block" data-a="sheet-close">Fermer</button>' });
 }
 function exportData(kind) {
@@ -2334,7 +2527,14 @@ var ACT = {
   'sale-view': function (el) { openSaleView(el.dataset.id); },
   'sale-edit-from': function (el) { closeSheet(); openSale(el.dataset.id); },
   'seller-sales': function (el) { openSalesList('Ventes de ' + (el.dataset.v || 'sans vendeur'), function (v) { return norm(v.seller) === norm(el.dataset.v); }, periodRange(S.period), periodLabel()); },
-  'paid-sales': function (el) { openSalesList('Charges payées par ' + (el.dataset.v || 'sans nom'), function (v) { return chargesOf(v).some(function (c) { return norm(c.who) === norm(el.dataset.v); }); }, periodRange(S.period), periodLabel()); },
+  'paid-sales': function (el) { openPayer(el.dataset.v || ''); },
+  'credit-list': function () { openSalesList('Crédits clients à encaisser', function (v) { return saleOwed(v) > 0; }, null, 'à encaisser'); },
+  'sale-credit': function (el) { readSaleInputs(); SF.credit = !SF.credit; el.classList.toggle('on', !!SF.credit); toggleClientField(); refreshSum(); },
+  'sale-settle': function (el) { var v = find('ventes', el.dataset.id); if (!v) return; S.st.put('ventes', v.id, Object.assign({}, v, { settled: true })); closeSheet(); closeSheet(); toast('Crédit encaissé'); },
+  'buy-cap': function (el) { AF.cap = !AF.cap; el.classList.toggle('on', !!AF.cap); },
+  'cap-new': function () { openCap(); }, 'cap-edit': function (el) { openCap(el.dataset.id); }, 'cap-save': function () { saveCap(); },
+  'cap-del': function () { delRec('capital', CP.id, 'Supprimer cet apport ?', 'Le capital disponible sera recalculé.'); },
+  'sup-list': function () { openSupList(); }, 'sup-new': function () { openSup(); }, 'sup-edit': function (el) { openSup(el.dataset.id); }, 'sup-save': function () { saveSup(); }, 'sup-del': function () { delSup(); },
   'item-sales': function (el) {
     var k = norm(el.dataset.v), m = el.dataset.m;
     openSalesList(el.dataset.v, function (v) { return (v.lines || []).some(function (l) { return norm(l.label) === k; }); }, m ? null : periodRange(S.period), m ? monthName(m, true) : periodLabel(), m);
